@@ -17,12 +17,100 @@ export interface EvolutionConfig {
 
 export async function getEvolutionConfig(overrides?: Partial<EvolutionConfig>): Promise<EvolutionConfig> {
   const settings = await getCompanySettings().catch(() => null);
-  const apiUrl = (overrides?.apiUrl || settings?.evolution_api_url || process.env.EVOLUTION_API_URL || "").trim().replace(/\/$/, "");
-  const apiKey = (overrides?.apiKey || settings?.evolution_api_key || process.env.EVOLUTION_API_KEY || "").trim();
-  const instance = (overrides?.instance || settings?.evolution_instance_name || process.env.EVOLUTION_INSTANCE_NAME || "chithila").trim();
-  const enabled = Boolean(overrides?.enabled ?? settings?.evolution_enabled ?? (process.env.EVOLUTION_ENABLED === "true"));
+  const apiUrl = (
+    overrides?.apiUrl ||
+    settings?.evolution_api_url ||
+    process.env.EVOLUTION_API_URL ||
+    "https://evo.chithilatransport.lk"
+  ).trim().replace(/\/$/, "");
+
+  const apiKey = (
+    overrides?.apiKey ||
+    settings?.evolution_api_key ||
+    process.env.EVOLUTION_API_KEY ||
+    "chithila_secret_key_2026"
+  ).trim();
+
+  const instance = (
+    overrides?.instance ||
+    settings?.evolution_instance_name ||
+    process.env.EVOLUTION_INSTANCE_NAME ||
+    process.env.EVOLUTION_INSTANCE ||
+    "chithila-portal"
+  ).trim();
+
+  const enabled = Boolean(
+    overrides?.enabled ??
+    settings?.evolution_enabled ??
+    (process.env.EVOLUTION_ENABLED !== "false" && Boolean(apiUrl && apiKey))
+  );
 
   return { apiUrl, apiKey, instance, enabled };
+}
+
+/**
+ * Downloads or extracts base64 audio/media data from an Evolution API webhook message payload
+ */
+export async function downloadEvolutionMediaBase64(messageData: any): Promise<{ base64: string; mimeType: string } | null> {
+  if (!messageData) return null;
+
+  const msgObj = messageData.message || messageData;
+  const audioObj = msgObj.audioMessage || msgObj.pttMessage || msgObj.documentMessage || msgObj.videoMessage;
+  const mimeType = audioObj?.mimetype || msgObj.mimetype || "audio/ogg";
+
+  // 1. Direct base64 if already in payload
+  if (audioObj?.base64 && typeof audioObj.base64 === "string") {
+    return { base64: audioObj.base64, mimeType };
+  }
+  if (messageData.base64 && typeof messageData.base64 === "string") {
+    return { base64: messageData.base64, mimeType };
+  }
+
+  // 2. Fetch base64 via Evolution API getBase64FromMediaMessage endpoint
+  try {
+    const { apiUrl, apiKey, instance } = await getEvolutionConfig();
+    if (apiUrl && apiKey) {
+      const res = await fetch(`${apiUrl}/chat/getBase64FromMediaMessage/${instance}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: apiKey,
+        },
+        body: JSON.stringify({
+          message: messageData,
+          convertToMp4: false,
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        const b64 = json?.base64 || json?.data?.base64 || (typeof json === "string" ? json : null);
+        if (b64 && typeof b64 === "string") {
+          return { base64: b64, mimeType };
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("[Evolution Media] getBase64FromMediaMessage error:", err);
+  }
+
+  // 3. Direct URL fetch if public mediaUrl provided
+  const directUrl = audioObj?.url || messageData.mediaUrl || messageData.url;
+  if (directUrl && typeof directUrl === "string" && directUrl.startsWith("http")) {
+    try {
+      const fetchRes = await fetch(directUrl, { signal: AbortSignal.timeout(15000) });
+      if (fetchRes.ok) {
+        const arrayBuf = await fetchRes.arrayBuffer();
+        const b64 = Buffer.from(arrayBuf).toString("base64");
+        return { base64: b64, mimeType };
+      }
+    } catch (err) {
+      console.warn("[Evolution Media] Direct URL fetch error:", err);
+    }
+  }
+
+  return null;
 }
 
 export interface EvolutionConnectionStatus {

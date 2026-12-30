@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { handleInboundWhatsAppMessage } from "@/lib/whatsappAssistant";
+import { downloadEvolutionMediaBase64, sendEvolutionWhatsApp } from "@/lib/evolution";
+import { transcribeSinhalaAudio } from "@/lib/audioTranscription";
 
 export async function POST(request: Request) {
   try {
@@ -47,7 +49,7 @@ export async function POST(request: Request) {
 
     // Extract text from all potential Evolution message formats
     const messageObj = data.message || {};
-    const incomingText =
+    let incomingText =
       messageObj.conversation ||
       messageObj.extendedTextMessage?.text ||
       messageObj.imageMessage?.caption ||
@@ -55,6 +57,47 @@ export async function POST(request: Request) {
       messageObj.videoMessage?.caption ||
       data.body ||
       "";
+
+    let isVoiceNote = false;
+    let voiceTranscript = "";
+
+    // Check for Audio / PTT (Voice Message)
+    const isAudio = Boolean(
+      messageObj.audioMessage ||
+      messageObj.pttMessage ||
+      data.messageType === "audioMessage" ||
+      data.messageType === "pttMessage"
+    );
+
+    if (isAudio && !incomingText.trim()) {
+      console.log(`[VOICE MESSAGE DETECTED] From ${senderPhone}, downloading audio for transcription...`);
+      const media = await downloadEvolutionMediaBase64(data);
+      if (media && media.base64) {
+        const transcript = await transcribeSinhalaAudio({
+          base64Audio: media.base64,
+          mimeType: media.mimeType,
+        });
+
+        if (transcript) {
+          incomingText = transcript;
+          isVoiceNote = true;
+          voiceTranscript = transcript;
+          console.log(`[VOICE TRANSCRIBED] "${transcript}"`);
+        } else {
+          const couldNotHearMsg =
+            `🎙️ *Could not clearly hear the voice message.*\n\n` +
+            `Please record again in a quieter area or type your request (e.g. _Pass for Bandara 8993 tomorrow_ or _Invoice MAS Holdings 45000_).`;
+          await sendEvolutionWhatsApp({ to: senderPhone, message: couldNotHearMsg });
+          return NextResponse.json({ ok: true, handled: true, reason: "audio_transcription_failed" });
+        }
+      } else {
+        const fetchFailedMsg =
+          `🎙️ *Unable to download voice message from WhatsApp.*\n\n` +
+          `Please check your internet connection or type your message.`;
+        await sendEvolutionWhatsApp({ to: senderPhone, message: fetchFailedMsg });
+        return NextResponse.json({ ok: true, handled: true, reason: "audio_download_failed" });
+      }
+    }
 
     if (!incomingText.trim()) {
       return NextResponse.json({ ok: true, ignored: "empty_text" });
@@ -68,6 +111,8 @@ export async function POST(request: Request) {
       fromMe,
       body: incomingText,
       rawPayload: payload,
+      isVoiceNote,
+      voiceTranscript,
     });
 
     return NextResponse.json({

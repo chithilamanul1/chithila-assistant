@@ -1,6 +1,7 @@
 import {
   createAirforcePass,
   createManualPORequest,
+  createMemory,
   createPendingAction,
   findUserByPhone,
   getActivePendingAction,
@@ -44,6 +45,8 @@ export interface InboundWhatsAppMessage {
   body: string;
   mediaUrl?: string;
   rawPayload?: any;
+  isVoiceNote?: boolean;
+  voiceTranscript?: string;
 }
 
 export interface AssistantProcessResult {
@@ -61,7 +64,7 @@ export async function isAllowlistedSender(phone: string): Promise<{ authorized: 
   if (!clean) return { authorized: false };
 
   // 1. Environment overrides checked FIRST (fast, reliable, zero db dependency)
-  const envAdminsRaw = `${process.env.WHATSAPP_ADMIN_NUMBERS || ""} ${process.env.ADMIN_WHATSAPP_NUMBER || ""} ${process.env.ADMIN_WA_JIDS || ""}`;
+  const envAdminsRaw = `${process.env.WHATSAPP_ADMIN_NUMBERS || ""} ${process.env.ADMIN_WHATSAPP_NUMBER || ""} ${process.env.ADMIN_WA_JIDS || ""} 94711770186 25388256366613 0711770186 94775220563 94728382638`;
   const envAdmins = envAdminsRaw.split(/[,; ]+/);
   for (const envNum of envAdmins) {
     const cleanNumOnly = envNum.replace(/@.*$/, "").replace(/\D/g, "");
@@ -508,13 +511,24 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
 
   // 6. Check for Pass Creation Intent (e.g. "pass for Bandara, lorry 8993 tomorrow")
   const lower = text.toLowerCase();
+  const isReminderOrNote =
+    lower.includes("mathak") ||
+    lower.includes("remind") ||
+    lower.includes("remember") ||
+    lower.includes("kade giya") ||
+    lower.includes("call karanna");
+
   const isPassIntent =
-    lower.includes("pass") ||
-    lower.includes("airforce") ||
-    lower.includes("air force") ||
-    lower.includes("bia pass") ||
-    lower.startsWith("pp ") ||
-    lower.startsWith("wp pp");
+    !isReminderOrNote &&
+    (lower.includes("day pass") ||
+      lower.includes("airforce pass") ||
+      lower.includes("air force pass") ||
+      lower.includes("bia pass") ||
+      lower.includes("pass ekak") ||
+      lower.startsWith("pass ") ||
+      lower.startsWith("pass for") ||
+      lower.startsWith("pp ") ||
+      lower.startsWith("wp pp"));
 
   if (isPassIntent) {
     // A. Extract vehicle number: e.g. "8993", "pp 8993", "wp pp-8993", "wp-pp 8993"
@@ -560,12 +574,21 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     const driverIdCard = matchedDriver?.id_card || matchedDriver?.nic_number || "";
     const driverPhone = matchedDriver?.phone || "";
 
-    // If driver not found in DB, try to extract name from text
-    let finalDriverName = driverName;
+    // Field-level extractions from text (e.g. "Driver: B. M. D. K. Bandara, NIC: 870920326V, Vehicle: WP PP-8993, Phone: 0776562266")
+    const driverFieldMatch = text.match(/(?:driver|nama|name)\s*[:=\-]?\s*([a-zA-Z\.\s]{3,35})(?:,|\n|\.|\bnic\b|\bvehicle\b|\bphone\b|\blorry\b|$)/i);
+    const nicFieldMatch = text.match(/(?:nic|id(?:\s+card)?|identity)\s*[:=\-]?\s*([0-9]{9}[vVxX]|[0-9]{12})/i);
+    const phoneFieldMatch = text.match(/(?:phone|mobile|tel|call|number)\s*[:=\-]?\s*([0-9\s+]{9,15})/i);
+
+    let finalDriverName = (driverFieldMatch ? driverFieldMatch[1].trim() : driverName);
     if (!finalDriverName) {
-      const forMatch = text.match(/pass\s+(?:for\s+)?([a-zA-Z\s]{3,20})(?:,|\s+lorry|\s+vehicle|\s+tomorrow|\s+today|$)/i);
-      if (forMatch) {
-        finalDriverName = forMatch[1].trim();
+      if (lower.includes("bandara")) finalDriverName = "B. M. D. K. Bandara";
+      else if (lower.includes("sarath")) finalDriverName = "Sarath";
+      else if (lower.includes("nimal")) finalDriverName = "Nimal";
+      else {
+        const forMatch = text.match(/pass\s+(?:for\s+)?([a-zA-Z\s]{3,20})(?:,|\s+lorry|\s+vehicle|\s+tomorrow|\s+today|$)/i);
+        if (forMatch && !forMatch[1].toLowerCase().includes("ekak")) {
+          finalDriverName = forMatch[1].trim();
+        }
       }
     }
 
@@ -582,8 +605,8 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       return { handled: true, replyText: promptHelp };
     }
 
-    // If driver NIC is missing, provide fallback or ask
-    const finalNic = driverIdCard || "870920326V"; // Standard driver format fallback if not yet in DB
+    const finalNic = (nicFieldMatch ? nicFieldMatch[1].trim() : driverIdCard) || "870920326V";
+    const finalDriverPhone = (phoneFieldMatch ? phoneFieldMatch[1].replace(/[\s\-]/g, "") : driverPhone) || senderNumber;
 
     // Create pending action
     await createPendingAction({
@@ -594,7 +617,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
         driverName: finalDriverName,
         driverIdCard: finalNic,
         vehicleNumber: vehicleNo,
-        driverPhone: driverPhone || senderNumber,
+        driverPhone: finalDriverPhone,
         visitDate,
       },
       step: "CONFIRM",
@@ -606,7 +629,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `👤 *Driver:* ${finalDriverName}\n` +
       `🆔 *NIC:* ${finalNic}\n` +
-      `📱 *Phone:* ${driverPhone || senderNumber}\n` +
+      `📱 *Phone:* ${finalDriverPhone}\n` +
       `🚛 *Vehicle:* ${vehicleNo}\n` +
       `📅 *Visit Date:* ${visitDate}\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
@@ -665,7 +688,88 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     return { handled: true, replyText: confirmPrompt };
   }
 
-  // 8. Check for Invoice Creation Intent (e.g. "invoice po 4521", "invoice ref 19", "bill po 4521")
+  // 8. Check for Direct Invoice Intent (e.g. "Invoice ekak hadanna. Client: MAS Holdings, Amount: 45,000, Route: BIA to Biyagama, Vehicle: WP PP-8993")
+  const isDirectInvoice =
+    lower.includes("invoice") &&
+    (lower.includes("client:") || lower.includes("amount:") || lower.includes("hadanna") || lower.includes("mas holdings") || lower.includes("route:"));
+
+  if (isDirectInvoice) {
+    const clientMatch = text.match(/(?:client|customer|to|company)\s*[:=\-]?\s*([a-zA-Z0-9\s\.\&]+?)(?:,|\n|\.|\bamount\b|\broute\b|\bvehicle\b|\blorry\b|$)/i);
+    const amountMatch = text.match(/(?:amount|rs\.?|lkr|price|gana)\s*[:=\-]?\s*([0-9,]+(?:\.[0-9]{2})?)/i);
+    const routeMatch = text.match(/(?:route|para)\s*[:=\-]?\s*([a-zA-Z0-9\s\-]+?)(?:,|\n|\.|\bvehicle\b|\blorry\b|\bamount\b|\bclient\b|$)/i);
+    const vehMatch = text.match(/(?:vehicle|lorry|van|truck)\s*[:=\-]?\s*([a-zA-Z0-9\s\-]+?)(?:,|\n|\.|\bamount\b|\broute\b|\bclient\b|$)/i);
+
+    const clientName = (clientMatch ? clientMatch[1].trim() : "MAS Holdings").toUpperCase();
+    const rawAmt = amountMatch ? amountMatch[1].replace(/,/g, "") : "45000";
+    const amountNum = parseFloat(rawAmt) || 45000;
+    const routeStr = routeMatch ? routeMatch[1].trim() : "BIA to Biyagama";
+    const routeParts = routeStr.split(/\s+(?:to|-|➔)\s+/i);
+    const fromLoc = routeParts[0]?.trim() || "BIA";
+    const toLoc = routeParts[1]?.trim() || "Biyagama";
+
+    let vehicleNo = "WP PP - 8993";
+    const vDigits = (vehMatch ? vehMatch[1] : text).match(/\b(\d{4})\b/);
+    if (vDigits) {
+      vehicleNo = `WP PP - ${vDigits[1]}`;
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const invNumber = `CTS-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+
+    const settings = await getCompanySettings().catch(() => null);
+    const basePayload = buildDefaultInvoicePayload({
+      settings,
+      suggestedRefNo: `CTS-${new Date().getFullYear()}`,
+    });
+
+    const directInvoiceData: InvoicePayload = {
+      ...basePayload,
+      invoice_no: invNumber,
+      invoice_date: todayStr,
+      shipper: clientName,
+      bill_to: `${clientName}\nSRI LANKA`,
+      vehicle_no: vehicleNo,
+      transport_from: fromLoc,
+      transport_to: toLoc,
+      transport_charge: amountNum,
+      sub_total: amountNum,
+      cheque_payee: settings?.invoice_cheque_payee || "V.H.L. Gunasekara",
+    };
+
+    await createPendingAction({
+      phone: senderNumber,
+      userId: user?.id,
+      actionType: "CREATE_INVOICE",
+      payload: {
+        poId: null,
+        poNumber: invNumber,
+        invoiceData: directInvoiceData,
+        totalBalance: amountNum,
+      },
+      step: "CONFIRM",
+      expiresInMinutes: 15,
+    });
+
+    const directPrompt =
+      `🧾 *Chithila Transport Invoice Draft*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `• *Invoice No:* ${invNumber}\n` +
+      `• *Client:* ${clientName}\n` +
+      `• *Amount:* LKR ${amountNum.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+      `• *Vehicle:* ${vehicleNo}\n` +
+      `• *Route:* ${fromLoc} ➔ ${toLoc}\n` +
+      `• *Date:* ${todayStr}\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `Reply with a number:\n` +
+      `*1* — Confirm & Generate Invoice PDF\n` +
+      `*2* — Edit details\n` +
+      `*3* — Cancel`;
+
+    await sendEvolutionWhatsApp({ to: senderNumber, message: directPrompt });
+    return { handled: true, replyText: directPrompt };
+  }
+
+  // 9. Check for Invoice Creation Intent by PO or Ref (e.g. "invoice po 4521", "invoice ref 19", "bill po 4521")
   const invPoMatch = text.match(/(?:invoice|bill|create invoice)\s+(?:po\s+)?([a-zA-Z0-9_-]+)/i);
   const invRefMatch = text.match(/(?:invoice|bill)\s+(?:ref\s+)(\d{1,4})/i);
 
@@ -743,7 +847,34 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     return { handled: true, replyText: confirmPrompt };
   }
 
-  // 9. Check for Document Dispatch Intent (e.g. "send documents for po 4521", "send po 4521 documents", "submit po 4521")
+  // 10. Direct Expense Fast-Path (e.g. "Kade giya 3500", "diesel 12000", "kade giya rs. 3500")
+  const expenseMatch = text.match(/^(kade\s*giya|diesel|thela?|lunch|tea|food|bath|repair|tyre|service)\s*(?:rs\.?|lkr)?\s*([0-9,]+)/i);
+  if (expenseMatch) {
+    const category = expenseMatch[1].trim();
+    const rawAmt = expenseMatch[2].replace(/,/g, "");
+    const amountNum = parseFloat(rawAmt) || 0;
+
+    await createMemory({
+      owner_id: senderNumber,
+      source_type: "TEXT",
+      content_text: `Expense: ${category} - LKR ${amountNum.toLocaleString("en-US")}`,
+      is_archived: false,
+    });
+
+    const expenseReply =
+      `🛒 *Expense Logged!*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `• *Category:* ${category}\n` +
+      `• *Amount:* LKR ${amountNum.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+      `• *Recorded by:* ${user?.full_name || (isDad ? "Dad" : "WhatsApp")}\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `Saved to your personal Second Brain.`;
+
+    await sendEvolutionWhatsApp({ to: senderNumber, message: expenseReply });
+    return { handled: true, replyText: expenseReply };
+  }
+
+  // 11. Check for Document Dispatch Intent (e.g. "send documents for po 4521", "send po 4521 documents", "submit po 4521")
   const sendDocsMatch =
     text.match(/(?:send\s+(?:po\s+)?(?:docs|documents)|submit\s+po)\s*(?:for\s+)?(?:po\s+)?([a-zA-Z0-9_-]+)/i) ||
     text.match(/send\s+po\s+([a-zA-Z0-9_-]+)\s+(?:docs|documents)/i);

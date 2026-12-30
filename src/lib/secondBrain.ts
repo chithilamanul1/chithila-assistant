@@ -44,16 +44,56 @@ export function parseSecondBrainIntent(text: string): IntentParseResult {
     return { intent: "UNKNOWN" };
   }
 
-  // 1. Reminders: "remind me friday to renew domain", "remind dad tomorrow at 9am to check lorry"
-  if (lower.startsWith("remind ") || lower.includes("remind me ") || lower.includes("mathak karanna")) {
+  // 1. Reminders: "remind me friday to renew domain", "thawa winadi 2 kin pass office ekata call karanna mathak karann"
+  if (
+    lower.startsWith("remind ") ||
+    lower.includes("remind me ") ||
+    lower.includes("remind") ||
+    lower.includes("mathak")
+  ) {
     const isCritical = lower.includes("critical") || lower.includes("urgent") || lower.includes("important");
     let target = "ME";
-    if (lower.includes("remind dad")) target = "DAD";
+    if (lower.includes("remind dad") || lower.includes("thaththata mathak")) target = "DAD";
     if (lower.includes("remind driver") || lower.includes("remind sarath") || lower.includes("remind bandara")) target = "DRIVER";
 
-    // Extract reminder time & title
-    const dateStr = parseRelativeDate(lower);
-    let title = clean.replace(/^(?:remind\s+(?:me|dad|driver|sarath|bandara)?\s*(?:to|about|that)?\s*)/i, "").trim();
+    // Check minute offsets first: e.g. "thawa winadi 2 kin", "in 2 minutes", "winadi dekakin", "winadi 5"
+    let dateStr = "";
+    let mins = 0;
+    const minMatch = lower.match(/(?:winadi|min|minute|minutes)\s*(\d+)|(\d+)\s*(?:winadi|min|minute|minutes)/);
+    if (minMatch) {
+      mins = parseInt(minMatch[1] || minMatch[2], 10);
+    } else if (/(?:winadi\s*(?:dekak|deka|dekakin)|dekakin)/.test(lower)) {
+      mins = 2;
+    } else if (/(?:winadi\s*(?:thunak|thuna|thunakin)|thunakin)/.test(lower)) {
+      mins = 3;
+    } else if (/(?:winadi\s*(?:pahak|paha|pahakin)|pahakin)/.test(lower)) {
+      mins = 5;
+    } else if (/(?:winadi\s*(?:dahayak|dahaya|dahayakin)|dahayakin)/.test(lower)) {
+      mins = 10;
+    } else if (/(?:winadi\s*(?:pahalawak|pahalawa|pahalawakin))/.test(lower)) {
+      mins = 15;
+    } else if (/(?:winadi\s*(?:wissak|wissa|wissakin))/.test(lower)) {
+      mins = 20;
+    } else if (/(?:winadi\s*(?:thihak|thiha|thihakin))/.test(lower)) {
+      mins = 30;
+    }
+
+    if (mins > 0) {
+      const targetTime = new Date(Date.now() + mins * 60 * 1000);
+      dateStr = targetTime.toISOString();
+    }
+
+    if (!dateStr) {
+      dateStr = parseRelativeDate(lower);
+    }
+
+    // Extract reminder title cleanly
+    let title = clean
+      .replace(/^(?:thawa\s+)?(?:winadi\s*\d+\s*(?:kin)?|\d+\s*minutes?\s*(?:in)?)\s*/i, "")
+      .replace(/^(?:remind\s+(?:me|dad|driver|sarath|bandara)?\s*(?:to|about|that)?\s*)/i, "")
+      .replace(/(?:mathak\s*karann[a]?|mathak\s*krann[a]?)$/i, "")
+      .trim();
+
     title = title.replace(/\b(?:tomorrow|today|friday|monday|tuesday|wednesday|thursday|saturday|sunday|at\s+\d+(?:am|pm)?)\b/gi, "").trim();
     if (!title) title = clean;
 
@@ -133,7 +173,18 @@ export async function executeSecondBrainCommand(params: {
   // 1. REMINDER
   if (intent.intent === "REMINDER" && intent.data) {
     const { title, target, dateStr, isCritical } = intent.data;
-    const remindAt = new Date(`${dateStr}T09:00:00.000Z`).toISOString();
+    let remindAt: string;
+    let displayTime: string;
+
+    if (dateStr.includes("T") && !isNaN(Date.parse(dateStr))) {
+      const parsed = new Date(dateStr);
+      remindAt = parsed.toISOString();
+      const timeStr = parsed.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Colombo" });
+      displayTime = `${timeStr} (Today)`;
+    } else {
+      remindAt = new Date(`${dateStr}T09:00:00.000Z`).toISOString();
+      displayTime = `${dateStr} at 09:00 AM`;
+    }
 
     const reminder = await createReminder({
       creator_id: userIdOrPhone,
@@ -153,10 +204,10 @@ export async function executeSecondBrainCommand(params: {
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `${critBadge}` +
       `📌 *Task:* ${reminder.title}\n` +
-      `📅 *Date:* ${dateStr} at 09:00 AM\n` +
+      `📅 *Scheduled for:* ${displayTime}\n` +
       `👤 *Target:* ${target === "ME" ? "You" : target}\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
-      `You will receive a WhatsApp nudge when due. Reply *1* to acknowledge or *2* to snooze.`
+      `වේලාව පැමිණි විට ඔබට WhatsApp මඟින් දැනුම් දෙනු ලැබේ.`
     );
   }
 

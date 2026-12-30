@@ -11,13 +11,25 @@ export function getPgPool(): Pool | null {
   if (!isPostgresConfigured()) return null;
   if (pool) return pool;
 
-  pool = new Pool({
-    connectionString: process.env.DATABASE_URL,
-    max: 10,
-  });
+  try {
+    pool = new Pool({
+      connectionString: process.env.DATABASE_URL,
+      max: 10,
+      connectionTimeoutMillis: 2000,
+    });
 
-  if (!migrationPromise) {
-    void migratePgConstraints(pool);
+    pool.on("error", (err) => {
+      console.warn("[Postgres Background Error]:", (err as Error)?.message || err);
+    });
+
+    if (!migrationPromise) {
+      void migratePgConstraints(pool).catch((err) => {
+        console.warn("[Postgres Migration Note]:", (err as Error)?.message || err);
+      });
+    }
+  } catch (err) {
+    console.warn("[Postgres Init Error]:", (err as Error)?.message || err);
+    return null;
   }
 
   return pool;

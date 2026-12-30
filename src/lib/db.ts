@@ -795,19 +795,23 @@ export async function listPORequests(params?: {
   } else {
     const pg = getPgPool();
     if (pg) {
-      const [posRes, docsRes] = await Promise.all([
-        pg.query(
-          "SELECT * FROM po_requests ORDER BY reminder_count DESC, email_received_at DESC"
-        ),
-        pg.query("SELECT * FROM po_documents ORDER BY created_at ASC"),
-      ]);
-      const docsByPo = new Map<string, PODocumentRecord[]>();
-      for (const d of docsRes.rows as PODocumentRecord[]) {
-        const list = docsByPo.get(d.po_request_id) || [];
-        list.push(d);
-        docsByPo.set(d.po_request_id, list);
+      try {
+        const [posRes, docsRes] = await Promise.all([
+          pg.query(
+            "SELECT * FROM po_requests ORDER BY reminder_count DESC, email_received_at DESC"
+          ),
+          pg.query("SELECT * FROM po_documents ORDER BY created_at ASC"),
+        ]);
+        const docsByPo = new Map<string, PODocumentRecord[]>();
+        for (const d of docsRes.rows as PODocumentRecord[]) {
+          const list = docsByPo.get(d.po_request_id) || [];
+          list.push(d);
+          docsByPo.set(d.po_request_id, list);
+        }
+        items = posRes.rows.map((r) => mapPgPoRow(r, docsByPo.get(String(r.id)) || []));
+      } catch (err) {
+        console.warn("[Postgres] listPORequests error, falling back to local store:", (err as Error)?.message);
       }
-      items = posRes.rows.map((r) => mapPgPoRow(r, docsByPo.get(String(r.id)) || []));
     } else {
       const supabase = getSupabaseAdmin();
       if (supabase) {
@@ -960,13 +964,18 @@ export async function getPORequestByNumber(poNumber: string): Promise<PORequestR
 
   const pg = getPgPool();
   if (pg) {
-    const poRes = await pg.query("SELECT * FROM po_requests WHERE po_number=$1 LIMIT 1", [clean]);
-    if (!poRes.rows[0]) return null;
-    const docsRes = await pg.query(
-      "SELECT * FROM po_documents WHERE po_request_id=$1 ORDER BY created_at ASC",
-      [poRes.rows[0].id]
-    );
-    return mapPgPoRow(poRes.rows[0], docsRes.rows as PODocumentRecord[]);
+    try {
+      const poRes = await pg.query("SELECT * FROM po_requests WHERE po_number=$1 LIMIT 1", [clean]);
+      if (poRes.rows[0]) {
+        const docsRes = await pg.query(
+          "SELECT * FROM po_documents WHERE po_request_id=$1 ORDER BY created_at ASC",
+          [poRes.rows[0].id]
+        );
+        return mapPgPoRow(poRes.rows[0], docsRes.rows as PODocumentRecord[]);
+      }
+    } catch (err) {
+      console.warn("[Postgres] getPORequestByNumber error, falling back to local store:", (err as Error)?.message);
+    }
   }
 
   const supabase = getSupabaseAdmin();
@@ -2634,10 +2643,14 @@ export async function listTripHires(
   } else {
     const pg = getPgPool();
     if (pg) {
-      const res = await pg.query(
-        "SELECT * FROM trip_hires ORDER BY trip_date DESC, created_at DESC"
-      );
-      rows = res.rows.map((r) => mapPgHireRow(r));
+      try {
+        const res = await pg.query(
+          "SELECT * FROM trip_hires ORDER BY trip_date DESC, created_at DESC"
+        );
+        rows = res.rows.map((r) => mapPgHireRow(r));
+      } catch (err) {
+        console.warn("[Postgres] listTripHires error, falling back to local store:", (err as Error)?.message);
+      }
     } else {
       const supabase = getSupabaseAdmin();
       if (supabase) {
