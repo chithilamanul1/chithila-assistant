@@ -1,10 +1,14 @@
 /**
- * Sinhala and Multilingual Text-to-Speech (TTS) Engine
- * Generates natural audio responses for WhatsApp Voice Notes (PTT).
+ * Sinhala & Multilingual Google Text-to-Speech (TTS) Engine
+ * Generates natural, human-sounding audio responses for WhatsApp Voice Notes (PTT).
+ *
+ * Supported engines:
+ * 1. Google Official Sinhala Neural Speech Model (via Google TTS with phonetic Sinhala script)
+ * 2. Google Cloud Text-to-Speech API (Neural2 / Journey voices via GOOGLE_TTS_API_KEY)
  */
 
 /**
- * Strips markdown, emojis, URLs, and formatting so TTS reads clean speech.
+ * Strips markdown, emojis, URLs, and technical codes so TTS reads clean speech.
  */
 export function cleanTextForTTS(raw: string): string {
   return raw
@@ -14,8 +18,84 @@ export function cleanTextForTTS(raw: string): string {
     .replace(/[*_~#]/g, "") // Markdown emphasis
     .replace(/^[•\-\*]\s+/gm, "") // List bullets
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "") // Emojis
+    .replace(/\b(?:Ref|PO|NIC|AF|CTS|SRX)-[A-Za-z0-9-_]+\b/g, "") // Serial / ref IDs
+    .replace(/Reply with a number:[\s\S]*/i, "") // Menu prompts
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/**
+ * Converts structured or Singlish bot replies into a warm, natural 1-2 sentence spoken script
+ * in authentic colloquial Sri Lankan Sinhala script (or English) using fast AI.
+ * This ensures Google's Sinhala voice pronounces every word naturally without robotic choking.
+ */
+export async function prepareSpokenScriptForVoiceNote(
+  rawText: string,
+  preferredLang?: "si" | "en"
+): Promise<{ text: string; lang: "si" | "en" }> {
+  const cleaned = cleanTextForTTS(rawText);
+  if (!cleaned) return { text: "", lang: "si" };
+
+  const openRouterKey = (process.env.OPENROUTER_API_KEY || "").trim();
+  const hasSinhalaUnicode = /[\u0D80-\u0DFF]/.test(cleaned);
+
+  // If already clean Sinhala Unicode and short, use directly
+  if (hasSinhalaUnicode && cleaned.length < 120 && !cleaned.includes("\n")) {
+    return { text: cleaned, lang: "si" };
+  }
+
+  if (openRouterKey) {
+    try {
+      const isEnglishOnly = preferredLang === "en" || (!hasSinhalaUnicode && /^[A-Za-z0-9\s.,!?'"-]+$/.test(cleaned) && !/\b(?:eka|naha|karan|thiyen|inna|giya|oyage|mata|apita|heta|ada|machan|karannada)\b/i.test(cleaned));
+
+      const systemPrompt = isEnglishOnly
+        ? "You are creating a natural spoken audio script for a WhatsApp voice note response from a friendly personal assistant.\n" +
+          "Convert this written text into a short, warm, natural 1-2 sentence spoken message in English.\n" +
+          "Never read bullet points, IDs, or 'reply with a number'. Keep it under 25 words. Output ONLY the spoken text."
+        : "You are creating a natural spoken audio script for a WhatsApp voice note response from a friendly Sri Lankan assistant.\n" +
+          "Convert this written text into a short, warm, natural 1-2 sentence spoken message in colloquial Sri Lankan Sinhala script (e.g. 'ඔන්න මම පාස් එක හැදුවා...').\n" +
+          "If the input is Singlish or English, translate the core meaning into natural Sinhala script so Google Sinhala TTS reads it with a real human Sri Lankan accent.\n" +
+          "Never read bullet points, codes, or 'reply with a number'. Keep it under 25 words. Output ONLY the Sinhala script.";
+
+      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${openRouterKey}`,
+          "Content-Type": "application/json",
+          "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk",
+          "X-Title": "Chithila Spoken Script AI",
+        },
+        body: JSON.stringify({
+          model: "google/gemini-2.5-flash-lite",
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: cleaned.slice(0, 500) },
+          ],
+          temperature: 0.2,
+          max_tokens: 90,
+        }),
+        signal: AbortSignal.timeout(3500),
+      });
+
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const script = data?.choices?.[0]?.message?.content?.trim();
+        if (script) {
+          const scriptHasSinhala = /[\u0D80-\u0DFF]/.test(script);
+          return {
+            text: script.replace(/^["']|["']$/g, "").trim(),
+            lang: scriptHasSinhala ? "si" : isEnglishOnly ? "en" : "si",
+          };
+        }
+      }
+    } catch (err) {
+      console.warn("[TTS Script Conversion Fallback]", err);
+    }
+  }
+
+  // Fast regex fallback
+  const lang = hasSinhalaUnicode ? "si" : preferredLang || "si";
+  return { text: cleaned, lang };
 }
 
 /**
@@ -37,7 +117,6 @@ function splitIntoTTSChunks(text: string, maxLength = 160): string[] {
     } else {
       if (current) chunks.push(current);
       if (trimmed.length > maxLength) {
-        // Break long sentence by words
         const words = trimmed.split(" ");
         let sub = "";
         for (const w of words) {
@@ -61,18 +140,63 @@ function splitIntoTTSChunks(text: string, maxLength = 160): string[] {
 }
 
 /**
- * Generates an MP3 audio Buffer using Sinhala neural TTS.
+ * Synthesizes English speech using Google Cloud Text-to-Speech API with Neural2/Journey voices.
+ */
+async function synthesizeGoogleCloudTTS(text: string): Promise<Buffer | null> {
+  const apiKey = (
+    process.env.GOOGLE_TTS_API_KEY ||
+    process.env.GEMINI_API_KEY ||
+    ""
+  ).trim();
+
+  if (!apiKey || apiKey.includes("ByWPPi")) return null;
+
+  try {
+    const res = await fetch(`https://texttospeech.googleapis.com/v1/text:synthesize?key=${apiKey}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        input: { text },
+        voice: { languageCode: "en-IN", name: "en-IN-Neural2-B" }, // Natural South Asian English
+        audioConfig: { audioEncoding: "MP3", speakingRate: 1.0 },
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      if (data?.audioContent) {
+        return Buffer.from(data.audioContent, "base64");
+      }
+    }
+  } catch (err) {
+    console.warn("[Google Cloud TTS Exception]", err);
+  }
+
+  return null;
+}
+
+/**
+ * Generates an MP3 audio Buffer using Google's Neural Sinhala Speech Model.
  * @param text The text to synthesize into spoken speech.
  * @param preferredLang "si" for Sinhala (default), or "en" for English.
  */
-export async function generateSinhalaTTS(text: string, preferredLang?: "si" | "en"): Promise<Buffer | null> {
-  const cleaned = cleanTextForTTS(text);
-  if (!cleaned) return null;
+export async function generateSinhalaTTS(
+  text: string,
+  preferredLang?: "si" | "en"
+): Promise<Buffer | null> {
+  // 1. Prepare natural spoken script (converts Singlish / raw templates into natural spoken Sinhala)
+  const { text: spokenScript, lang } = await prepareSpokenScriptForVoiceNote(text, preferredLang);
+  if (!spokenScript) return null;
 
-  const hasSinhalaUnicode = /[\u0D80-\u0DFF]/.test(cleaned);
-  const lang = preferredLang || (hasSinhalaUnicode ? "si" : "si");
+  // 2. If English and Cloud TTS key available, synthesize with Google Cloud Neural voice
+  if (lang === "en") {
+    const cloudAudio = await synthesizeGoogleCloudTTS(spokenScript);
+    if (cloudAudio) return cloudAudio;
+  }
 
-  const chunks = splitIntoTTSChunks(cleaned, 160);
+  // 3. Synthesize with Google's Sinhala Voice Model (translate_tts with si / en)
+  const chunks = splitIntoTTSChunks(spokenScript, 160);
   const audioBuffers: Buffer[] = [];
 
   for (const chunk of chunks) {
@@ -87,7 +211,7 @@ export async function generateSinhalaTTS(text: string, preferredLang?: "si" | "e
       });
 
       if (!res.ok) {
-        console.warn(`[TTS] Fetch chunk failed: HTTP ${res.status}`);
+        console.warn(`[Google Sinhala TTS] Fetch chunk failed: HTTP ${res.status}`);
         continue;
       }
 
@@ -96,7 +220,7 @@ export async function generateSinhalaTTS(text: string, preferredLang?: "si" | "e
         audioBuffers.push(Buffer.from(arrayBuf));
       }
     } catch (err) {
-      console.warn("[TTS] Error generating audio chunk:", err);
+      console.warn("[Google Sinhala TTS] Error generating audio chunk:", err);
     }
   }
 
