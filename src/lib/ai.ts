@@ -235,6 +235,10 @@ export interface AssistantParsedAction {
     | "BRAIN_DUMP"
     | "EXPENSE_LOG"
     | "EXPENSE_SUMMARY"
+    | "CALENDAR_SCHEDULE"
+    | "MEDITATE_MODE"
+    | "LIST_CHECK"
+    | "LIST_CLEAR"
     | "CONVERSATIONAL_REPLY"
     | "UNKNOWN";
   confidence: number;
@@ -248,6 +252,10 @@ export interface AssistantParsedAction {
     visitDate?: string | null;
     poNumber?: string | null;
     customer?: string | null;
+    calendarTitle?: string | null;
+    calendarDate?: string | null;
+    calendarTime?: string | null;
+    calendarLocation?: string | null;
     clientName?: string | null;
     clientCompany?: string | null;
     clientEmail?: string | null;
@@ -424,9 +432,28 @@ CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
   Examples: "Chithila invoice ekak hadanna, customer: MAS Holdings, vehicle: WP PP-8993, route: BIA to Biyagama, amount: 45000", "transport invoice MAS 45000 BIA to Katunayake".
   Extract customer (or clientName), vehicleNumber, vehicleType, startingPoint, destination, totalLkr, driverName.
 
+- For "CALENDAR_SCHEDULE":
+  Triggered when user wants to schedule an event, meeting, or appointment.
+  Examples: "Schedule meeting with MAS client tomorrow at 3pm", "Heta ude 10ta doctor appointment ekak danna", "Calendar ekata danna Friday 4pm call with client", "meeting ekak danna".
+  Extract calendarTitle, calendarDate, calendarTime, calendarLocation.
+
+- For "MEDITATE_MODE":
+  Triggered when user feels stressed, exhausted, fatigued, or asks for breathing exercises / meditation / focus mode.
+  Examples: "nidimathai", "mahansi bn", "stress wela inne", "poddak relax wenna ona", "meditate", "breathing exercise", "focus mode", "mata mahansi".
+  Provide a warm, caring response guiding them through 4-4-4-4 Box Breathing.
+
+- For "LIST_CHECK":
+  Triggered when user asks to check off or mark an item done on their list.
+  Examples: "checked milk", "done diesel receipt", "list eke milk check karanna", "check off bread".
+  Extract listItem.
+
+- For "LIST_CLEAR":
+  Triggered when user asks to clear completed items or clear their checklist.
+  Examples: "clear list", "clear checklist", "list eka clear karanna".
+
 Analyze the message and classify the intent into strict JSON with the following schema:
 {
-  "action": "CREATE_PASS" | "SAVE_DRIVER" | "SERANEX_PROPOSAL" | "SERANEX_RECEIPT" | "SERANEX_INVOICE" | "CHITHILA_INVOICE" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "TEAM_REMINDERS" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "TASK_ADD" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "BRAIN_DUMP" | "EXPENSE_LOG" | "EXPENSE_SUMMARY" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
+  "action": "CREATE_PASS" | "SAVE_DRIVER" | "SERANEX_PROPOSAL" | "SERANEX_RECEIPT" | "SERANEX_INVOICE" | "CHITHILA_INVOICE" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "TEAM_REMINDERS" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "LIST_CHECK" | "LIST_CLEAR" | "TASK_ADD" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "BRAIN_DUMP" | "EXPENSE_LOG" | "EXPENSE_SUMMARY" | "CALENDAR_SCHEDULE" | "MEDITATE_MODE" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
   "confidence": number between 0 and 1,
   "params": {
     "driverName": string | null,

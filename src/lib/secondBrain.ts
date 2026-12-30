@@ -12,15 +12,31 @@ import {
   searchMemories,
   updateReminderStatus,
   getFamilyExpenseMonthlySummary,
+  createFamilyExpense,
+  toggleListItem,
+  clearCompletedListItems,
+  listAirforceDriverProfiles,
 } from "./db";
 import { sendCriticalSms } from "./smsGateway";
 import { sendEvolutionWhatsApp } from "./evolution";
-import { parseRelativeDate } from "./whatsappAssistant";
+import { parseRelativeDate, detectFamilyMemberAndCategory, formatFamilyMemberLabel } from "./whatsappAssistant";
 import type { BrainDumpItem } from "./ai";
 import type { KanbanColumnStatus, MemoryRecord, ReminderRecord, UserTaskRecord } from "./types";
 
 export interface IntentParseResult {
-  intent: "REMINDER" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "TASK_ADD" | "TASK_VIEW_TODAY" | "UNKNOWN";
+  intent:
+    | "REMINDER"
+    | "REMEMBER"
+    | "RECALL"
+    | "LIST_ADD"
+    | "LIST_VIEW"
+    | "LIST_CHECK"
+    | "LIST_CLEAR"
+    | "TASK_ADD"
+    | "TASK_VIEW_TODAY"
+    | "CALENDAR_SCHEDULE"
+    | "MEDITATE_MODE"
+    | "UNKNOWN";
   data?: Record<string, any>;
 }
 
@@ -249,6 +265,71 @@ export function parseSecondBrainIntent(text: string): IntentParseResult {
     };
   }
 
+  // 4.5 List Item Check Off: "checked milk", "done bread", "check off diesel receipt"
+  if (lower.startsWith("check ") || lower.startsWith("done ") || lower.includes("check karanna") || lower.includes("done karanna")) {
+    const item = clean
+      .replace(/^(?:check|done)\s+/i, "")
+      .replace(/(?:\s+check\s*karanna|\s+done\s*karanna)$/i, "")
+      .trim();
+    if (item && item.length >= 2) {
+      return {
+        intent: "LIST_CHECK",
+        data: { item },
+      };
+    }
+  }
+
+  // 4.6 List Clear: "clear list", "clear checklist", "list eka clear karanna"
+  if (lower === "clear list" || lower === "clear checklist" || lower.includes("list eka clear karanna") || lower === "clear completed") {
+    return { intent: "LIST_CLEAR" };
+  }
+
+  // 4.7 Meditate & Focus Mode / Box Breathing (Anti-stress / Fatigue relief)
+  if (
+    lower === "meditate" ||
+    lower === "meditation" ||
+    lower === "focus mode" ||
+    lower === "box breathing" ||
+    lower.includes("breathing exercise") ||
+    lower.includes("nidimathai") ||
+    lower.includes("mahansi bn") ||
+    lower.includes("mahansi mata") ||
+    lower.includes("poddak mahansi") ||
+    lower.includes("stress wela") ||
+    lower.includes("stress eka") ||
+    lower.includes("relax wenna ona") ||
+    lower.includes("relax wenna") ||
+    lower.includes("මහන්සි") ||
+    lower.includes("නිදිමතයි")
+  ) {
+    return { intent: "MEDITATE_MODE" };
+  }
+
+  // 4.8 Calendar & Meeting Scheduling: "schedule meeting with client tomorrow at 3pm", "calendar ekata danna Friday 10am call"
+  if (
+    lower.startsWith("schedule ") ||
+    lower.startsWith("calendar ") ||
+    lower.startsWith("meeting ") ||
+    lower.includes("meeting ekak danna") ||
+    lower.includes("calendar ekata danna") ||
+    lower.includes("doctor appointment") ||
+    lower.includes("appointment ekak")
+  ) {
+    const cleanEvent = clean
+      .replace(/^(?:schedule|calendar|meeting)\s*[:\s]*/i, "")
+      .replace(/(?:meeting\s*ekak\s*danna|calendar\s*ekata\s*danna|appointment\s*ekak\s*danna)$/i, "")
+      .trim();
+    const { isoString, displayString } = parseReminderTimeAndDate(clean);
+    return {
+      intent: "CALENDAR_SCHEDULE",
+      data: {
+        title: cleanEvent || "Scheduled Meeting",
+        dateStr: isoString,
+        displayTime: displayString,
+      },
+    };
+  }
+
   // 5. Kanban Tasks: ONLY for explicit imperative additions (e.g. "add task: inspect lorry 8993 brakes", "task: renew permit")
   const isTaskQuestion =
     lower.endsWith("?") ||
@@ -370,7 +451,68 @@ export async function executeSecondBrainCommand(params: {
   // 3. RECALL (Memorae Natural Photographic Memory Answer)
   if (intent.intent === "RECALL" && intent.data) {
     const { query } = intent.data;
-    const memories = await searchMemories(userIdOrPhone, query);
+    let memories = await searchMemories(userIdOrPhone, query);
+
+    // Deep Memory Augmentation: Check Driver Profiles if query mentions names or credentials
+    try {
+      const drivers = await listAirforceDriverProfiles();
+      const queryLower = query.toLowerCase();
+      const matchedDriver = drivers.find(
+        (d) =>
+          queryLower.includes(d.nickname.toLowerCase()) ||
+          queryLower.includes(d.driver_name.toLowerCase()) ||
+          d.nickname.toLowerCase().includes(queryLower) ||
+          d.driver_name.toLowerCase().includes(queryLower)
+      );
+      if (matchedDriver) {
+        memories = [
+          {
+            id: `driver-${matchedDriver.id}`,
+            owner_id: userIdOrPhone,
+            source_type: "TEXT",
+            content_text: `Driver ${matchedDriver.driver_name} (Nickname: ${matchedDriver.nickname}): NIC ${matchedDriver.driver_id_card}, Phone ${matchedDriver.driver_phone || "Not set"}, Vehicle ${matchedDriver.default_vehicle || "Not set"}`,
+            is_archived: false,
+            created_at: matchedDriver.updated_at,
+            updated_at: matchedDriver.updated_at,
+          },
+          ...memories,
+        ];
+      }
+    } catch {}
+
+    // Deep Memory Augmentation: Check Recent Family Expenses if query asks about spending, bills, or costs
+    if (/viyadam|bill|spent|ammata|gewwe|expense|cost|charge|fees|diesel|thela/i.test(query)) {
+      try {
+        const expSummary = await getFamilyExpenseMonthlySummary();
+        const queryLower = query.toLowerCase();
+        const matchingExp = expSummary.recentExpenses.filter(
+          (e) =>
+            e.description.toLowerCase().includes(queryLower) ||
+            e.category.toLowerCase().includes(queryLower) ||
+            queryLower.includes(e.description.toLowerCase())
+        );
+        if (matchingExp.length > 0) {
+          const expTexts = matchingExp
+            .slice(0, 3)
+            .map(
+              (e) =>
+                `Expense on ${e.expense_date}: ${e.description} (${formatFamilyMemberLabel(e.member)}) - LKR ${e.amount.toLocaleString("en-US")} (${e.category})`
+            );
+          memories = [
+            ...expTexts.map((txt) => ({
+              id: `exp-${Math.random()}`,
+              owner_id: userIdOrPhone,
+              source_type: "TEXT" as const,
+              content_text: txt,
+              is_archived: false,
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            })),
+            ...memories,
+          ];
+        }
+      } catch {}
+    }
 
     if (!memories.length) {
       return `I don't have anything stored for "${query}" yet. Tell me anytime (e.g. "Remember [fact]") and I'll keep it for you! 🧠`;
@@ -397,6 +539,46 @@ export async function executeSecondBrainCommand(params: {
     return `Here is what I remember for "${query}":\n\n${items}`;
   }
 
+  // 3.5 CALENDAR SCHEDULE (Memorae Smart Agenda)
+  if (intent.intent === "CALENDAR_SCHEDULE" && intent.data) {
+    const { title, dateStr, displayTime, location } = intent.data;
+    await createReminder({
+      creator_id: userIdOrPhone,
+      creator_name: userName,
+      target_user_id: userIdOrPhone,
+      target_phone: userIdOrPhone,
+      title: `📅 ${title}${location ? ` @ ${location}` : ""}`,
+      remind_at: dateStr,
+      is_critical: true,
+      status: "PENDING",
+      escalated_to_sms: false,
+    });
+    return (
+      `📅 *Calendar Event Scheduled!* ✅\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `• *Event:* ${title}\n` +
+      `• *When:* ${displayTime}\n` +
+      (location ? `• *Location:* ${location}\n` : "") +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `Added to your daily agenda! I'll notify you on WhatsApp right on time. 🚀`
+    );
+  }
+
+  // 3.6 MEDITATE & FOCUS MODE (Memorae Box Breathing 4-4-4-4)
+  if (intent.intent === "MEDITATE_MODE") {
+    return (
+      `🧘 *Memorae Focus & Meditate Mode* (Box Breathing)\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `මචං, මහන්සි නම් හෝ stress එකක් දැනෙනවා නම් තත්පර කීපයකට ඇස් දෙක පියාගෙන මේ 4-4-4-4 Box Breathing එක කරමු:\n\n` +
+      `1. 🌬️ *Inhale (හුස්ම ගන්න)* — තත්පර 4ක්\n` +
+      `2. ⏸️ *Hold (හුස්ම අල්ලන් ඉන්න)* — තත්පර 4ක්\n` +
+      `3. 💨 *Exhale (හුස්ම පිටකරන්න)* — තත්පර 4ක්\n` +
+      `4. ⏸️ *Pause (නැවතී ඉන්න)* — තත්පර 4ක්\n\n` +
+      `මේක වට 3ක් හෝ 4ක් කරන්න. ඔයාගේ මනසයි focus එකයි සම්පූර්ණයෙන්ම reset වෙයි! ✨\n` +
+      `මම මෙතන ඉන්නවා, ready වුණාම කියන්න. 💪`
+    );
+  }
+
   // 4. LIST ADD
   if (intent.intent === "LIST_ADD" && intent.data) {
     const { item } = intent.data;
@@ -408,6 +590,25 @@ export async function executeSecondBrainCommand(params: {
       `• [ ] ${listItem.item_text}\n\n` +
       `Reply _"list"_ anytime to view your complete list.`
     );
+  }
+
+  // 4.1 LIST CHECK OFF
+  if (intent.intent === "LIST_CHECK" && intent.data) {
+    const { item } = intent.data;
+    const list = await getUserOrCreateList(userIdOrPhone, "Personal Checklist");
+    const found = (list.items || []).find((i) => i.item_text.toLowerCase().includes(item.toLowerCase()));
+    if (found) {
+      await toggleListItem(list.id, found.id, true);
+      return `✅ Marked as done: *${found.item_text}* on your checklist!`;
+    }
+    return `I couldn't find "${item}" on your checklist. Reply _"list"_ to see active items.`;
+  }
+
+  // 4.2 LIST CLEAR
+  if (intent.intent === "LIST_CLEAR") {
+    const list = await getUserOrCreateList(userIdOrPhone, "Personal Checklist");
+    const count = await clearCompletedListItems(list.id);
+    return `🧹 Cleared ${count} completed item(s) from your checklist!`;
   }
 
   // 5. LIST VIEW
@@ -576,15 +777,17 @@ export async function processBrainDump(params: {
         await addListItem(list.id, item.title);
         results.push(`📋 *List:* ${item.title}`);
       } else if (item.type === "EXPENSE") {
-        const amountStr = item.amount ? `LKR ${Number(item.amount).toLocaleString("en-US")}` : "";
-        const text = `Expense: ${item.title} ${amountStr}`.trim();
-        await createMemory({
-          owner_id: userIdOrPhone,
-          source_type: "TEXT",
-          content_text: text,
-          is_archived: false,
+        const rawAmt = Number(item.amount) || 0;
+        const text = item.title;
+        const { member, category } = detectFamilyMemberAndCategory(text);
+        const exp = await createFamilyExpense({
+          ownerId: userIdOrPhone,
+          member,
+          amount: rawAmt,
+          category,
+          description: text,
         });
-        results.push(`💸 *Expense:* ${item.title} ${amountStr ? `(${amountStr})` : ""}`);
+        results.push(`💸 *Expense:* ${exp.description} (RS ${exp.amount.toLocaleString("en-US")} — ${formatFamilyMemberLabel(exp.member)})`);
       } else if (item.type === "MEMORY") {
         const fullContent = item.detail ? `${item.title}: ${item.detail}` : item.title;
         await createMemory({

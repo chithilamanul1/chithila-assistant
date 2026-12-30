@@ -3948,6 +3948,65 @@ export async function findAirforceDriverProfile(search: string): Promise<Airforc
   const query = search.toLowerCase().trim();
   if (!query) return null;
 
+  // Extract clean alpha tokens for name matching (ignoring command keywords)
+  const stopWords = new Set([
+    "pass", "airforce", "day", "make", "send", "for", "lorry", "vehicle", "from",
+    "danna", "hadanna", "ekak", "heta", "today", "tomorrow", "ta", "ge", "driver",
+    "nic", "phone", "number", "the", "and", "please", "aluth", "save"
+  ]);
+  const tokens = query
+    .split(/[\s,.\-_/]+/)
+    .map((t) => t.trim().toLowerCase())
+    .filter((t) => t.length >= 2 && !stopWords.has(t));
+
+  const allProfiles = await listAirforceDriverProfiles();
+  if (allProfiles.length > 0) {
+    // 1. Direct exact match on nickname, driver_name or ID card
+    const exact = allProfiles.find(
+      (p) =>
+        p.nickname.toLowerCase() === query ||
+        p.driver_name.toLowerCase() === query ||
+        p.driver_id_card.toUpperCase() === query.toUpperCase()
+    );
+    if (exact) return exact;
+
+    // 2. Nickname match inside query (e.g. query contains "dinesh" and nickname is "dinesh")
+    const nickInside = allProfiles.find((p) => {
+      const nick = p.nickname.toLowerCase();
+      return nick.length >= 2 && (query.includes(nick) || nick === query);
+    });
+    if (nickInside) return nickInside;
+
+    // 3. Driver full name match inside query
+    const nameInside = allProfiles.find((p) => {
+      const dName = p.driver_name.toLowerCase();
+      return dName.length >= 3 && query.includes(dName);
+    });
+    if (nameInside) return nameInside;
+
+    // 4. Token match against nickname or driver name
+    for (const token of tokens) {
+      const matched = allProfiles.find(
+        (p) =>
+          p.nickname.toLowerCase() === token ||
+          p.driver_name.toLowerCase().split(/\s+/).some((part) => part.toLowerCase() === token)
+      );
+      if (matched) return matched;
+    }
+
+    // 5. Partial token substring match
+    for (const token of tokens) {
+      if (token.length >= 3) {
+        const matched = allProfiles.find(
+          (p) =>
+            p.nickname.toLowerCase().includes(token) ||
+            p.driver_name.toLowerCase().includes(token)
+        );
+        if (matched) return matched;
+      }
+    }
+  }
+
   const pg = getPgPool();
   if (pg) {
     try {
@@ -3972,16 +4031,7 @@ export async function findAirforceDriverProfile(search: string): Promise<Airforc
     }
   }
 
-  const store = await readLocalStore();
-  const profiles = store.airforce_driver_profiles || [];
-  return (
-    profiles.find(
-      (p) =>
-        p.nickname.toLowerCase() === query ||
-        p.driver_name.toLowerCase().includes(query) ||
-        p.driver_id_card.toUpperCase() === query.toUpperCase()
-    ) || null
-  );
+  return null;
 }
 
 export async function listAirforceDriverProfiles(): Promise<AirforceDriverProfile[]> {
@@ -4653,6 +4703,20 @@ export async function toggleListItem(listId: string, itemId: string, isChecked: 
       }
     }
   });
+}
+
+export async function clearCompletedListItems(listId: string): Promise<number> {
+  let clearedCount = 0;
+  await mutateLocalStore((store) => {
+    store.user_lists = store.user_lists || [];
+    const list = store.user_lists.find((l) => l.id === listId);
+    if (list && list.items) {
+      const before = list.items.length;
+      list.items = list.items.filter((i) => !i.is_checked);
+      clearedCount = before - list.items.length;
+    }
+  });
+  return clearedCount;
 }
 
 export async function updateTaskColumn(taskId: string, columnStatus: KanbanColumnStatus): Promise<void> {
