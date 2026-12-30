@@ -93,7 +93,6 @@ export async function isAllowlistedSender(phone: string): Promise<{ authorized: 
   } catch (err) {
     console.warn("[Allowlist] getCompanySettings note:", err instanceof Error ? err.message : err);
   }
-  }
 
   // If in demo or open mode
   if (process.env.WHATSAPP_OPEN_ALLOWLIST === "true") {
