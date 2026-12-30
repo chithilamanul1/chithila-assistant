@@ -2,9 +2,10 @@
  * Sinhala & Multilingual Google Text-to-Speech (TTS) Engine
  * Generates natural, human-sounding audio responses for WhatsApp Voice Notes (PTT).
  *
- * Supported engines:
- * 1. Google Official Sinhala Neural Speech Model (via Google TTS with phonetic Sinhala script)
+ * Supported engines (Cascading with automatic fallback):
+ * 1. Google Gemini 3.8 Flash TTS (gemini-3.8-flash-tts / gemini-3.8-flash-lite-tts) with studio-grade delivery & emotion
  * 2. Google Cloud Text-to-Speech API (Neural2 / Journey voices via GOOGLE_TTS_API_KEY)
+ * 3. Google Official Sinhala Neural Speech Model (translate_tts with authentic Sri Lankan Sinhala phonetics)
  */
 
 /**
@@ -139,6 +140,76 @@ function splitIntoTTSChunks(text: string, maxLength = 160): string[] {
 }
 
 /**
+ * Synthesizes expressive, human-like speech using Google's flagship Gemini 3.8 Flash TTS model.
+ * Directs conversational tone and emotion via speech_metadata.
+ */
+async function synthesizeGeminiFlashTTS(
+  text: string,
+  style = "warm, colloquial, friendly Sri Lankan buddy tone"
+): Promise<Buffer | null> {
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_TTS_API_KEY || "").trim();
+  if (!apiKey || apiKey.includes("ByWPPi")) return null;
+
+  const candidateModels = [
+    "gemini-3.8-flash-tts",
+    "gemini-3.8-flash-lite-tts",
+    "gemini-2.5-flash-preview-tts",
+  ];
+
+  for (const model of candidateModels) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+      const payload = {
+        contents: [
+          {
+            parts: [
+              {
+                text,
+                speech_metadata: {
+                  style,
+                  speaker: "ChithilaAssistant",
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName: "Puck",
+              },
+            },
+          },
+        },
+      };
+
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(10000),
+      });
+
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const part = data?.candidates?.[0]?.content?.parts?.[0];
+        const base64Audio = part?.inlineData?.data;
+        if (base64Audio) {
+          console.log(`[Gemini Flash TTS] Generated voice note successfully using ${model}`);
+          return Buffer.from(base64Audio, "base64");
+        }
+      }
+    } catch (err) {
+      console.warn(`[Gemini Flash TTS Exception for ${model}]`, err);
+    }
+  }
+
+  return null;
+}
+
+/**
  * Synthesizes English speech using Google Cloud Text-to-Speech API with Neural2/Journey voices.
  */
 async function synthesizeGoogleCloudTTS(text: string): Promise<Buffer | null> {
@@ -188,13 +259,17 @@ export async function generateSinhalaTTS(
   const { text: spokenScript, lang } = await prepareSpokenScriptForVoiceNote(text, preferredLang);
   if (!spokenScript) return null;
 
-  // 2. If English and Cloud TTS key available, synthesize with Google Cloud Neural voice
+  // 2. Primary: Synthesize with Google Gemini 3.8 Flash TTS
+  const geminiAudio = await synthesizeGeminiFlashTTS(spokenScript);
+  if (geminiAudio) return geminiAudio;
+
+  // 3. If English and Cloud TTS key available, synthesize with Google Cloud Neural voice
   if (lang === "en") {
     const cloudAudio = await synthesizeGoogleCloudTTS(spokenScript);
     if (cloudAudio) return cloudAudio;
   }
 
-  // 3. Synthesize with Google's Sinhala Voice Model (translate_tts with si / en)
+  // 4. Fallback: Synthesize with Google's Sinhala Neural Voice Model (translate_tts with si / en)
   const chunks = splitIntoTTSChunks(spokenScript, 160);
   const audioBuffers: Buffer[] = [];
 

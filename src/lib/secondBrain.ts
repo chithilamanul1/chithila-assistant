@@ -249,13 +249,41 @@ export function parseSecondBrainIntent(text: string): IntentParseResult {
     };
   }
 
-  // 5. Kanban Tasks: "add task: inspect lorry 8993 brakes", "task: renew permit", "today"
-  if (lower.startsWith("add task") || lower.startsWith("task:") || lower.startsWith("task ") || lower.includes("task ekak")) {
-    const taskTitle = clean.replace(/^(?:add\s+)?task[:\s]+/i, "").trim();
-    return {
-      intent: "TASK_ADD",
-      data: { title: taskTitle },
-    };
+  // 5. Kanban Tasks: ONLY for explicit imperative additions (e.g. "add task: inspect lorry 8993 brakes", "task: renew permit")
+  const isTaskQuestion =
+    lower.endsWith("?") ||
+    lower.includes("mokakda") ||
+    lower.includes("monawada") ||
+    lower.includes("monada") ||
+    lower.includes("kiyanna") ||
+    lower.includes("kiyapan") ||
+    lower.includes("thiyenawada") ||
+    lower.includes("thiyeda") ||
+    lower.includes("what") ||
+    lower.includes("how") ||
+    lower.includes("puluwanda");
+
+  const isExplicitTaskAdd =
+    lower.startsWith("add task:") ||
+    lower.startsWith("add task ") ||
+    lower.startsWith("task:") ||
+    lower.startsWith("create task:") ||
+    lower.startsWith("new task:") ||
+    lower.includes("task ekak danna") ||
+    lower.includes("task ekak add karanna") ||
+    lower.includes("to-do list ekata danna");
+
+  if (!isTaskQuestion && isExplicitTaskAdd) {
+    const taskTitle = clean
+      .replace(/^(?:add\s+task|task|create\s+task|new\s+task)[:\s]+/i, "")
+      .replace(/\s+(?:task\s+ekak\s+danna|task\s+ekak\s+add\s+karanna|to-do\s+list\s+ekata\s+danna).*$/i, "")
+      .trim();
+    if (taskTitle.length >= 2) {
+      return {
+        intent: "TASK_ADD",
+        data: { title: taskTitle },
+      };
+    }
   }
 
   if (

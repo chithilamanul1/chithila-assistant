@@ -665,7 +665,6 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     }
   }
 
-  // 6. Check for Pass Creation Intent (e.g. "pass for Bandara, lorry 8993 tomorrow")
   const lower = text.toLowerCase();
   const isReminderOrNote =
     lower.includes("mathak") ||
@@ -674,6 +673,90 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     lower.includes("kade giya") ||
     lower.includes("call karanna");
 
+  // Helper to send WhatsApp text and optional Sinhala TTS voice note (if user sent voice or requested audio)
+  const sendAssistantReply = async (messageText: string) => {
+    await sendEvolutionWhatsApp({ to: senderNumber, message: messageText });
+    if (msg.isVoiceNote || /\b(?:voice|audio|katha|sound)\b/i.test(text)) {
+      generateSinhalaTTS(messageText)
+        .then(async (audioBuf) => {
+          if (audioBuf) {
+            await sendEvolutionWhatsAppVoice({
+              to: senderNumber,
+              audioBuffer: audioBuf,
+            });
+          }
+        })
+        .catch((err) => console.warn("[Voice Reply Dispatch Error]", err));
+    }
+  };
+
+  // 5.5 Check for Driver Profile Save Intent (e.g. "save driver Dinesh: NIC 199012345678, phone 0712345678, lorry 8993")
+  const isSaveDriverIntent =
+    (lower.includes("save driver") || lower.includes("driver save") || lower.includes("driver wisthara") || lower.includes("driver kenek") || lower.includes("wisthara save")) &&
+    (lower.includes("nic") || lower.includes("phone") || lower.includes("lorry") || lower.includes("vehicle") || /[0-9]{9,12}[vV]?/.test(text));
+
+  if (isSaveDriverIntent) {
+    const nicMatch = text.match(/\b([0-9]{9,12}[vVxX]?)\b/);
+    const phoneMatch = text.match(/\b(07\d{8}|947\d{8}|\+947\d{8})\b/);
+    const vehMatch = text.match(/\b(?:wp\s*)?(?:[a-z]{1,3}\s*[-]?\s*)?(\d{4})\b/i);
+
+    let driverName = "";
+    const nameMatch =
+      text.match(/(?:driver|nama|name)\s*[:=\-]?\s*([a-zA-Z\.\s]{2,30})(?:,|\n|\.|\bnic\b|\bphone\b|\blorry\b|$)/i) ||
+      text.match(/(?:save driver|driver save|save)\s+([a-zA-Z\.\s]{2,20})/i);
+    if (nameMatch) {
+      driverName = nameMatch[1].trim();
+    } else {
+      const words = text
+        .split(/\s+/)
+        .filter(
+          (w) =>
+            /^[a-zA-Z]{3,15}$/.test(w) &&
+            !["save", "driver", "phone", "lorry", "vehicle", "details", "wisthara", "nic", "karanna"].includes(w.toLowerCase())
+        );
+      if (words.length > 0) driverName = words[0];
+    }
+
+    if (!driverName) driverName = "Driver";
+    const nic = nicMatch ? nicMatch[1].trim().toUpperCase() : "";
+    const phone = phoneMatch ? phoneMatch[1].replace(/[\s\-]/g, "") : null;
+    let vehicle = vehMatch ? `WP PP - ${vehMatch[1]}` : null;
+
+    if (!nic) {
+      const askNic = `⚠️ Driver *${driverName}* ගේ NIC (හැඳුනුම්පත් අංකය) එක සඳහන් කරන්න. (උදා: _Save driver ${driverName}: NIC 199012345678, phone 0712345678, lorry 8993_)`;
+      await sendEvolutionWhatsApp({ to: senderNumber, message: askNic });
+      return { handled: true, replyText: askNic };
+    }
+
+    const saved = await upsertAirforceDriverProfile({
+      driver_name: driverName,
+      nickname: driverName.split(/\s+/)[0] || driverName,
+      driver_id_card: nic,
+      driver_phone: phone,
+      default_vehicle: vehicle,
+      notes: `Saved via WhatsApp by ${user?.full_name || senderNumber}`,
+    });
+
+    const reply =
+      `✅ *Driver Profile Saved in Memory!*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `👤 *Driver Name:* ${saved.driver_name}\n` +
+      `🔖 *Nickname:* ${saved.nickname}\n` +
+      `🪪 *NIC Number:* ${saved.driver_id_card}\n` +
+      `📱 *Phone:* ${saved.driver_phone || "N/A"}\n` +
+      `🚛 *Default Vehicle:* ${saved.default_vehicle || "Not set"}\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `දැන් ඔයාට:\n` +
+      `• "_Pass for ${saved.nickname} tomorrow_"\n` +
+      `• "_Send a pass for ${saved.nickname} from lorry ${saved.default_vehicle ? saved.default_vehicle.slice(-4) : '8993'}_"\n` +
+      `• "_${saved.nickname} ta pass ekak danna heta_"\n` +
+      `කියලා කෙලින්ම pass එකක් හදන්න පුළුවන්! 🚀`;
+
+    await sendAssistantReply(reply);
+    return { handled: true, replyText: reply };
+  }
+
+  // 6. Check for Pass Creation Intent (e.g. "pass for Bandara, lorry 8993 tomorrow", "Send a pass for Dinesh from Lorry 8993")
   const isPassIntent =
     !isReminderOrNote &&
     (lower.includes("day pass") ||
@@ -683,121 +766,114 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       lower.includes("pass ekak") ||
       lower.startsWith("pass ") ||
       lower.startsWith("pass for") ||
-      lower.startsWith("pp ") ||
-      lower.startsWith("wp pp"));
+      lower.includes("pass for") ||
+      lower.includes("pass to") ||
+      lower.includes("ta pass") ||
+      lower.includes("pass hadanna") ||
+      lower.includes("pass danna"));
 
   if (isPassIntent) {
-    // A. Extract vehicle number: e.g. "8993", "pp 8993", "wp pp-8993", "wp-pp 8993"
+    // A. Extract Visit Date
+    const visitDate = parseRelativeDate(text);
+
+    // B. Resolve Driver Candidate from Text
+    let candidateDriverName = "";
+    const forMatch = text.match(/(?:pass\s+for|pass\s+to|pass\s+ekak\s+hadanna|pass\s+hadanna|hadanna\s+pass|send\s+(?:a\s+)?pass\s+for)\s+([a-zA-Z\.\s]{2,25})(?:\s+from|\s+lorry|\s+vehicle|,|\.|\n|$)/i);
+    const taMatch = text.match(/([a-zA-Z\.\s]{2,20})\s+ta\s+pass/i);
+    const driverLabelMatch = text.match(/(?:driver|nama|name)\s*[:=\-]?\s*([a-zA-Z\.\s]{2,25})(?:,|\n|\.|\bnic\b|\bvehicle\b|\bphone\b|\blorry\b|$)/i);
+
+    if (forMatch && !forMatch[1].toLowerCase().includes("ekak") && !forMatch[1].toLowerCase().includes("pass")) {
+      candidateDriverName = forMatch[1].trim();
+    } else if (taMatch) {
+      candidateDriverName = taMatch[1].trim();
+    } else if (driverLabelMatch) {
+      candidateDriverName = driverLabelMatch[1].trim();
+    }
+
+    // Extract Vehicle Number (e.g. "from lorry 8993", "lorry 4239", "WP PP - 8993", "WP-LK-1234", "8993")
     let vehicleNo = "";
-    const vehMatch = text.match(/\b(?:wp\s*)?(?:[a-z]{1,3}\s*[-]?\s*)?(\d{4})\b/i);
-    if (vehMatch) {
-      const digits = vehMatch[1];
-      // Check prefix before digits
+    const explicitVehMatch = text.match(/(?:from\s+lorry|lorry|vehicle|truck|van|wahane)\s*[:=\-]?\s*([a-zA-Z0-9\s\-]+?)(?:,|\n|\.|\bfor\b|\bdate\b|\btoday\b|\bheta\b|$)/i);
+    const vehDigitsMatch = (explicitVehMatch ? explicitVehMatch[1] : text).match(/\b(?:wp\s*)?(?:[a-z]{1,3}\s*[-]?\s*)?(\d{4})\b/i);
+    if (vehDigitsMatch) {
+      const digits = vehDigitsMatch[1];
       const preMatch = text.match(new RegExp(`([a-z]{1,3})\\s*[-]?\\s*${digits}`, "i"));
       if (preMatch) {
         vehicleNo = `WP ${preMatch[1].toUpperCase()} - ${digits}`;
       } else {
-        vehicleNo = `WP PP - ${digits}`; // Default prefix in Chithila fleet
+        vehicleNo = `WP PP - ${digits}`;
       }
     }
 
-    // B. Extract Visit Date
-    const visitDate = parseRelativeDate(text);
-
-    // C. Resolve Driver
-    const drivers = await listUsers("DRIVER");
-    let matchedDriver: PortalUser | null = null;
-
-    // First try matching driver by full name or username in text
-    for (const d of drivers) {
-      const nameParts = (d.full_name || d.username).toLowerCase().split(/\s+/);
-      for (const part of nameParts) {
-        if (part.length >= 3 && lower.includes(part)) {
-          matchedDriver = d;
-          break;
-        }
-      }
-      if (matchedDriver) break;
-    }
-
-    // If driver not explicitly named, check if any driver is assigned to this vehicle
-    if (!matchedDriver && vehicleNo) {
-      const digits = vehicleNo.replace(/\D/g, "");
-      matchedDriver = drivers.find((d) => (d.assigned_vehicle || "").replace(/\D/g, "") === digits) || null;
-    }
-
-    let driverName = matchedDriver?.full_name || matchedDriver?.username || "";
-    let driverIdCard = matchedDriver?.id_card || matchedDriver?.nic_number || "";
-    let driverPhone = matchedDriver?.phone || "";
-
-    // Field-level extractions from text (e.g. "Driver: B. M. D. K. Bandara, NIC: 870920326V, Vehicle: WP PP-8993, Phone: 0776562266" or informal "airforce pass ekak hadanna bmk bandara ,2090201088285v .0775220563 , today")
-    const driverFieldMatch = text.match(/(?:driver|nama|name)\s*[:=\-]?\s*([a-zA-Z\.\s]{3,35})(?:,|\n|\.|\bnic\b|\bvehicle\b|\bphone\b|\blorry\b|$)/i);
-    const nicFieldMatch =
+    // Extract NIC
+    const nicMatch =
       text.match(/(?:nic|id(?:\s+card)?|identity)\s*[:=\-]?\s*([0-9]{9,14}[vVxX]?)/i) ||
       text.match(/\b([0-9]{9,14}[vVxX])\b/i) ||
       text.match(/\b([0-9]{12})\b/);
-    const phoneFieldMatch =
+    const textNic = nicMatch ? nicMatch[1].trim().toUpperCase() : "";
+
+    // Extract Phone
+    const phoneMatch =
       text.match(/(?:phone|mobile|tel|call|number)\s*[:=\-]?\s*([0-9\s+]{9,15})/i) ||
       text.match(/\b(07\d{8}|947\d{8}|\+947\d{8})\b/);
+    const textPhone = phoneMatch ? phoneMatch[1].replace(/[\s\-]/g, "") : "";
 
-    let finalDriverName = (driverFieldMatch ? driverFieldMatch[1].trim() : driverName);
-    if (!finalDriverName) {
-      if (lower.includes("bmk") || lower.includes("bandara")) finalDriverName = "B. M. D. K. Bandara";
-      else if (lower.includes("sarath")) finalDriverName = "Sarath";
-      else if (lower.includes("nimal")) finalDriverName = "Nimal";
-      else if (lower.includes("dinesh")) finalDriverName = "Dinesh";
-      else {
-        const informalMatch = text.match(/(?:pass\s+ekak\s+hadanna|pass\s+hadanna|hadanna|hdpn|create\s+pass|pass\s+for|pass)\s+([a-zA-Z\.\s]{2,25})(?:,|\.|\n|$)/i);
-        if (informalMatch && !informalMatch[1].toLowerCase().includes("ekak") && !informalMatch[1].toLowerCase().includes("pass")) {
-          finalDriverName = informalMatch[1].trim();
-        }
-      }
-    }
+    // Look up Driver in Driver Profiles
+    let finalDriverName = candidateDriverName;
+    let finalNic = textNic;
+    let finalDriverPhone = textPhone;
 
-    // Look up saved driver profile in memory
     if (finalDriverName) {
-      const savedProfile = await findAirforceDriverProfile(finalDriverName);
-      if (savedProfile) {
-        finalDriverName = savedProfile.driver_name || finalDriverName;
-        if (!nicFieldMatch && savedProfile.driver_id_card) {
-          driverIdCard = savedProfile.driver_id_card;
-        }
-        if (!phoneFieldMatch && savedProfile.driver_phone) {
-          driverPhone = savedProfile.driver_phone;
-        }
-        if (!vehicleNo && savedProfile.default_vehicle) {
-          vehicleNo = savedProfile.default_vehicle;
-        }
+      const saved = await findAirforceDriverProfile(finalDriverName);
+      if (saved) {
+        finalDriverName = saved.driver_name || finalDriverName;
+        if (!finalNic && saved.driver_id_card) finalNic = saved.driver_id_card;
+        if (!finalDriverPhone && saved.driver_phone) finalDriverPhone = saved.driver_phone;
+        if (!vehicleNo && saved.default_vehicle) vehicleNo = saved.default_vehicle;
       }
     }
 
-    // Default vehicle to driver's assigned vehicle or Chithila primary fleet lorry (WP PP - 8993)
-    if (!vehicleNo) {
-      if (matchedDriver?.assigned_vehicle) {
-        const rawVeh = matchedDriver.assigned_vehicle.trim();
-        vehicleNo = rawVeh.toUpperCase().startsWith("WP")
-          ? rawVeh.toUpperCase()
-          : `WP PP - ${rawVeh.replace(/\D/g, "")}`;
-      } else {
-        vehicleNo = "WP PP - 8993";
+    // If still no driver name, check portal drivers
+    if (!finalDriverName) {
+      const drivers = await listUsers("DRIVER");
+      for (const d of drivers) {
+        const parts = (d.full_name || d.username).toLowerCase().split(/\s+/);
+        for (const p of parts) {
+          if (p.length >= 3 && lower.includes(p)) {
+            finalDriverName = d.full_name || d.username;
+            if (!finalNic) finalNic = d.id_card || d.nic_number || "";
+            if (!finalDriverPhone) finalDriverPhone = d.phone || "";
+            if (!vehicleNo && d.assigned_vehicle) vehicleNo = d.assigned_vehicle;
+            break;
+          }
+        }
+        if (finalDriverName) break;
       }
     }
 
-    // Check if we have minimum requirements
-    if (!vehicleNo || !finalDriverName) {
-      const promptHelp =
-        `⚠️ *Could not recognize pass details.*\n\n` +
-        `Please send in this format:\n` +
-        `_Pass for [Driver Name], lorry [Vehicle Number] [Date]_\n\n` +
-        `*Examples:*\n` +
-        `• _Pass for Bandara, lorry 8993 tomorrow_\n` +
-        `• _Pass Sarath 8993 on friday_`;
-      await sendEvolutionWhatsApp({ to: senderNumber, message: promptHelp });
-      return { handled: true, replyText: promptHelp };
+    // If driver name is missing, ask who the driver is
+    if (!finalDriverName) {
+      const askDriver =
+        `⚠️ *කවුරුන් වෙනුවෙන්ද Pass එක අවශ්‍ය?*\n\n` +
+        `කරුණාකර රියදුරුගේ නම සඳහන් කරන්න:\n` +
+        `_උදා: Send a pass for Dinesh from Lorry 8993_\n` +
+        `_උදා: Pass for Bandara tomorrow_`;
+      await sendEvolutionWhatsApp({ to: senderNumber, message: askDriver });
+      return { handled: true, replyText: askDriver };
     }
 
-    const finalNic = (nicFieldMatch ? nicFieldMatch[1].trim() : driverIdCard) || "870920326V";
-    const finalDriverPhone = (phoneFieldMatch ? phoneFieldMatch[1].replace(/[\s\-]/g, "") : driverPhone) || senderNumber;
+    // CRITICAL: If NIC is missing, DO NOT inject dummy Bandara or 870920326V!
+    if (!finalNic) {
+      const askNic =
+        `⚠️ Driver *${finalDriverName}* ගේ NIC (හැඳුනුම්පත් අංකය) එක database එකේ හමු නොවුණි.\n\n` +
+        `කරුණාකර ${finalDriverName} ගේ NIC එක ඇතුළත් කරන්න:\n` +
+        `_උදා: Pass for ${finalDriverName}, NIC 199012345678, lorry ${vehicleNo ? vehicleNo.slice(-4) : '8993'}_\n\n` +
+        `එවිට මම මේ විස්තර ස්ථිරවම මතක තබා ගෙන pass එක එවන්නෙමි! 🚀`;
+      await sendEvolutionWhatsApp({ to: senderNumber, message: askNic });
+      return { handled: true, replyText: askNic };
+    }
+
+    if (!vehicleNo) vehicleNo = "WP PP - 8993";
+    if (!finalDriverPhone) finalDriverPhone = senderNumber;
 
     return handleImmediatePassGeneration({
       senderNumber,
@@ -858,10 +934,202 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     return { handled: true, replyText: confirmPrompt };
   }
 
-  // 8. Check for Direct Invoice Intent (e.g. "Invoice ekak hadanna. Client: MAS Holdings, Amount: 45,000, Route: BIA to Biyagama, Vehicle: WP PP-8993")
+  // 7.5 Check for Seranex Project Proposal Intent
+  const isProposalIntent =
+    (lower.includes("proposal") || lower.includes("quotation") || lower.includes("quote")) &&
+    !lower.includes("po ") &&
+    !lower.includes("purchase order");
+
+  if (isProposalIntent) {
+    const clientMatch = text.match(/(?:client|customer|to|company|for)\s*[:=\-]?\s*([a-zA-Z0-9\s\.\&]+?)(?:,|\n|\.|\bproject\b|\bprice\b|\bamount\b|\btotal\b|$)/i);
+    const projectMatch = text.match(/(?:project|title)\s*[:=\-]?\s*([a-zA-Z0-9\s\.\&]+?)(?:,|\n|\.|\bprice\b|\bamount\b|\bclient\b|\btotal\b|$)/i);
+    const priceMatch =
+      text.match(/(?:price|amount|total|cost|rs\.?|lkr|fee)\s*[:=\-]?\s*([0-9,]+(?:\.[0-9]{2})?)/i) ||
+      text.match(/\b([0-9]{4,8})\s*(?:lkr|rs|rupees)?\b/i);
+
+    const clientName = clientMatch ? clientMatch[1].trim() : "Valued Client";
+    const projectTitle = projectMatch ? projectMatch[1].trim() : "Digital Solution Platform & AI Integration";
+    const totalAmount = priceMatch ? parseFloat(priceMatch[1].replace(/,/g, "")) || 75000 : 75000;
+    const projectGoal = `Custom software, AI platform & digital engineering solution tailored for ${clientName}.`;
+
+    const proposalResult = await generateSeranexProposalPdf({
+      clientName,
+      documentTitle: "PROJECT PROPOSAL",
+      projectGoal,
+      whatWeWillBuild: [
+        {
+          code: "A",
+          title: projectTitle,
+          description: projectGoal,
+          bullets: [
+            "Production-grade modern web/mobile platform",
+            "Automated workflows & instant notifications",
+            "Secure cloud hosting & responsive UX",
+          ],
+        },
+      ],
+      projectSteps: [
+        { step: 1, text: "Requirement Discovery & Architecture Blueprint" },
+        { step: 2, text: "Platform Development & API Integrations" },
+        { step: 3, text: "Quality Testing, Staging & Client Review" },
+        { step: 4, text: "Final Production Deployment & Live Handover" },
+      ],
+      priceBreakdown: [
+        {
+          service: projectTitle,
+          description: "Full end-to-end development, deployment & cloud setup",
+          amount_lkr: totalAmount,
+        },
+      ],
+      totalLkr: totalAmount,
+    });
+
+    await saveStoredFile({
+      folder: "proposals",
+      poNumber: proposalResult.refNumber,
+      fileName: proposalResult.fileName,
+      buffer: proposalResult.pdfBuffer,
+      contentType: "application/pdf",
+    });
+
+    await sendEvolutionMedia({
+      to: senderNumber,
+      mediaBuffer: proposalResult.pdfBuffer,
+      fileName: proposalResult.fileName,
+      caption: `📄 *Seranex Project Proposal*\nRef: *${proposalResult.refNumber}*\nClient: *${clientName}*\nTotal: LKR ${totalAmount.toLocaleString("en-US")}`,
+      mimeType: "application/pdf",
+    });
+
+    const reply =
+      `🚀 *Seranex Proposal Generated!*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `• *Ref:* ${proposalResult.refNumber}\n` +
+      `• *Client:* ${clientName}\n` +
+      `• *Project:* ${projectTitle}\n` +
+      `• *Total Price:* LKR ${totalAmount.toLocaleString("en-US")}\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `PDF proposal sent directly above!`;
+
+    await sendAssistantReply(reply);
+    return { handled: true, replyText: reply, sentMedia: true };
+  }
+
+  // 7.6 Check for Seranex Official Receipt Intent
+  const isReceiptIntent = lower.includes("receipt") || lower.includes("resit");
+  if (isReceiptIntent) {
+    const clientMatch = text.match(/(?:client|customer|to|from|for)\s*[:=\-]?\s*([a-zA-Z0-9\s\.\&]+?)(?:,|\n|\.|\bamount\b|\bprice\b|\bfor\b|$)/i);
+    const amountMatch =
+      text.match(/(?:amount|rs\.?|lkr|price|total)\s*[:=\-]?\s*([0-9,]+(?:\.[0-9]{2})?)/i) ||
+      text.match(/\b([0-9]{4,8})\s*(?:lkr|rs)?\b/i);
+    const clientName = clientMatch ? clientMatch[1].trim() : "Valued Client";
+    const totalAmount = amountMatch ? parseFloat(amountMatch[1].replace(/,/g, "")) || 50000 : 50000;
+
+    const receiptResult = await generateSeranexProposalPdf({
+      clientName,
+      documentTitle: "OFFICIAL RECEIPT",
+      projectGoal: `Official receipt for payment received from ${clientName}.`,
+      whatWeWillBuild: [
+        {
+          code: "R",
+          title: "Payment Received",
+          description: `Payment received in full from ${clientName}`,
+          bullets: [
+            `Client: ${clientName}`,
+            `Amount Received: LKR ${totalAmount.toLocaleString("en-US")}`,
+            `Status: PAID IN FULL ✅`,
+          ],
+        },
+      ],
+      projectSteps: [
+        { step: 1, text: "Payment received & verified" },
+        { step: 2, text: "Official receipt dispatched" },
+      ],
+      priceBreakdown: [
+        {
+          service: "Payment Received",
+          description: "Full Payment Settlement",
+          amount_lkr: totalAmount,
+        },
+      ],
+      totalLkr: totalAmount,
+    });
+
+    await sendEvolutionMedia({
+      to: senderNumber,
+      mediaBuffer: receiptResult.pdfBuffer,
+      fileName: `Receipt_${receiptResult.refNumber}.pdf`,
+      caption: `🧾 *Official Receipt* — ${clientName} | LKR ${totalAmount.toLocaleString("en-US")}`,
+      mimeType: "application/pdf",
+    });
+
+    const reply = `🧾 *Official Receipt Dispatched!*\nClient: *${clientName}* | Amount: *LKR ${totalAmount.toLocaleString("en-US")}*`;
+    await sendAssistantReply(reply);
+    return { handled: true, replyText: reply, sentMedia: true };
+  }
+
+  // 7.7 Check for Seranex IT Invoice Intent
+  const isSeranexInvoice =
+    lower.includes("invoice") &&
+    (lower.includes("seranex") ||
+      lower.includes("software") ||
+      lower.includes("it ") ||
+      lower.includes("web") ||
+      lower.includes("app") ||
+      lower.includes("system"));
+
+  if (isSeranexInvoice) {
+    const clientMatch = text.match(/(?:client|customer|to|company)\s*[:=\-]?\s*([a-zA-Z0-9\s\.\&]+?)(?:,|\n|\.|\bamount\b|\bprice\b|$)/i);
+    const amountMatch =
+      text.match(/(?:amount|rs\.?|lkr|price|total)\s*[:=\-]?\s*([0-9,]+(?:\.[0-9]{2})?)/i) ||
+      text.match(/\b([0-9]{4,8})\s*(?:lkr|rs)?\b/i);
+    const clientName = clientMatch ? clientMatch[1].trim() : "Valued Client";
+    const totalAmount = amountMatch ? parseFloat(amountMatch[1].replace(/,/g, "")) || 75000 : 75000;
+
+    const invResult = await generateSeranexInvoicePdf({
+      clientName,
+      clientCompany: clientName,
+      currency: "LKR",
+      items: [
+        {
+          description: "AI Platform Engineering & Cloud Integration",
+          quantity: 1,
+          unitPrice: totalAmount,
+          amount: totalAmount,
+        },
+      ],
+      total: totalAmount,
+    });
+
+    await sendEvolutionMedia({
+      to: senderNumber,
+      mediaBuffer: invResult.pdfBuffer,
+      fileName: invResult.fileName,
+      caption: `🧾 *Seranex IT Invoice* — No: ${invResult.invoiceNo} | LKR ${totalAmount.toLocaleString("en-US")}`,
+      mimeType: "application/pdf",
+    });
+
+    const reply =
+      `🧾 *Seranex Invoice Generated!*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `• *Invoice No:* ${invResult.invoiceNo}\n` +
+      `• *Client:* ${clientName}\n` +
+      `• *Amount:* LKR ${totalAmount.toLocaleString("en-US")}\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `Invoice PDF sent directly above!`;
+
+    await sendAssistantReply(reply);
+    return { handled: true, replyText: reply, sentMedia: true };
+  }
+
+  // 8. Check for Direct Chithila Transport Invoice Intent
   const isDirectInvoice =
     lower.includes("invoice") &&
-    (lower.includes("client:") || lower.includes("amount:") || lower.includes("hadanna") || lower.includes("mas holdings") || lower.includes("route:"));
+    (lower.includes("chithila") ||
+      lower.includes("transport") ||
+      lower.includes("route") ||
+      lower.includes("mas holdings") ||
+      lower.includes("lorry") ||
+      lower.includes("hire"));
 
   if (isDirectInvoice) {
     const clientMatch = text.match(/(?:client|customer|to|company)\s*[:=\-]?\s*([a-zA-Z0-9\s\.\&]+?)(?:,|\n|\.|\bamount\b|\broute\b|\bvehicle\b|\blorry\b|$)/i);
@@ -1017,23 +1285,6 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     return { handled: true, replyText: confirmPrompt };
   }
 
-  // Helper to send WhatsApp text and optional Sinhala TTS voice note (if user sent voice or requested audio)
-  const sendAssistantReply = async (messageText: string) => {
-    await sendEvolutionWhatsApp({ to: senderNumber, message: messageText });
-    if (msg.isVoiceNote || /\b(?:voice|audio|katha|sound)\b/i.test(text)) {
-      generateSinhalaTTS(messageText)
-        .then(async (audioBuf) => {
-          if (audioBuf) {
-            await sendEvolutionWhatsAppVoice({
-              to: senderNumber,
-              audioBuffer: audioBuf,
-            });
-          }
-        })
-        .catch((err) => console.warn("[Voice Reply Dispatch Error]", err));
-    }
-  };
-
   // 10. Direct Expense Fast-Path (Home & Family Financial Manager: Mom, Dad, Home, Me)
   const expenseFastMatch =
     text.match(
@@ -1185,9 +1436,17 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       }
 
       // 3. Sensible defaults if still unprovided
-      if (!vehicleNo) vehicleNo = "WP PP - 8993";
       if (!driverName) driverName = "Driver";
-      if (!driverNic) driverNic = "870920326V";
+      if (!driverNic) {
+        const askNic =
+          `⚠️ Driver *${driverName}* ගේ NIC (හැඳුනුම්පත් අංකය) එක database එකේ හමු නොවුණි.\n\n` +
+          `කරුණාකර ${driverName} ගේ NIC එක ඇතුළත් කරන්න:\n` +
+          `_උදා: Pass for ${driverName}, NIC 199012345678, lorry ${vehicleNo || "8993"}_\n\n` +
+          `එවිට මම මේ විස්තර ස්ථිරවම මතක තබා ගෙන pass එක එවන්නෙමි! 🚀`;
+        await sendEvolutionWhatsApp({ to: senderNumber, message: askNic });
+        return { handled: true, replyText: askNic };
+      }
+      if (!vehicleNo) vehicleNo = "WP PP - 8993";
       if (!driverPhone) driverPhone = senderNumber;
 
       // Auto-save or update profile for future 1-word pass creations
@@ -2104,19 +2363,42 @@ async function processGeneralTransportQuery(text: string): Promise<string | null
   } else {
     const rawTrim = q.trim();
     // Standalone 8-12 digit number that is NOT a Sri Lankan phone number (07x, 011x, 94x) or NIC
-    if (/^[0-9]{8,12}$/.test(rawTrim) && !rawTrim.startsWith("07") && !rawTrim.startsWith("011") && !rawTrim.startsWith("94")) {
+    if (/^[0-9]{8,12}$/.test(rawTrim) && !rawTrim.startsWith("07") && !rawTrim.startsWith("011") && !rawTrim.startsWith("94") && !rawTrim.startsWith("0")) {
       poNum = rawTrim;
     }
   }
 
   if (poNum) {
+    // If it looks like a phone number (e.g. starts with 07, 011, 94, or 10 digits starting with 0), NEVER treat as PO!
+    if (poNum.startsWith("07") || poNum.startsWith("011") || poNum.startsWith("94") || (poNum.length === 10 && poNum.startsWith("0"))) {
+      return null;
+    }
+    // If the message has conversational context or memory/contact/recall/save words, fall through to AI Brain!
+    if (
+      q.includes("phone") ||
+      q.includes("number") ||
+      q.includes("numbr") ||
+      q.includes("amma") ||
+      q.includes("recall") ||
+      q.includes("save") ||
+      q.includes("dapan") ||
+      q.includes("kiyapan") ||
+      q.includes("deepan") ||
+      q.includes("balapan") ||
+      q.includes("mokakda") ||
+      q.includes("nic")
+    ) {
+      return null;
+    }
+
     const po = allPos.find((p) => p.po_number === poNum || p.po_number.includes(poNum));
 
     if (!po) {
-      if (isExplicitPo) {
+      const isStrictPoQuery = /^(?:check\s+|view\s+|find\s+|show\s+|get\s+)?(?:po|p\.o\.|purchase\s*order)\s*#?\s*[:=\-#]?\s*\d+$/i.test(q.trim());
+      if (isStrictPoQuery) {
         return `❌ No PO found for *${poNum}*.`;
       }
-      // If not explicitly requested as PO, don't block other handlers (e.g. phone numbers, amounts)
+      // If not explicitly requested as standalone PO, don't block AI Brain
       return null;
     }
 

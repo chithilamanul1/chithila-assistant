@@ -928,12 +928,30 @@ export async function processWhatsAppAssistantQuery(text: string): Promise<strin
   } else {
     const rawTrim = q.trim();
     // Standalone 8-12 digit number that is NOT a Sri Lankan phone number (07x, 011x, 94x) or NIC
-    if (/^[0-9]{8,12}$/.test(rawTrim) && !rawTrim.startsWith("07") && !rawTrim.startsWith("011") && !rawTrim.startsWith("94")) {
+    if (/^[0-9]{8,12}$/.test(rawTrim) && !rawTrim.startsWith("07") && !rawTrim.startsWith("011") && !rawTrim.startsWith("94") && !rawTrim.startsWith("0")) {
       poNum = rawTrim;
     }
   }
 
-  if (poNum) {
+  if (
+    poNum &&
+    !poNum.startsWith("07") &&
+    !poNum.startsWith("011") &&
+    !poNum.startsWith("94") &&
+    !(poNum.length === 10 && poNum.startsWith("0")) &&
+    !q.includes("phone") &&
+    !q.includes("number") &&
+    !q.includes("numbr") &&
+    !q.includes("amma") &&
+    !q.includes("recall") &&
+    !q.includes("save") &&
+    !q.includes("dapan") &&
+    !q.includes("kiyapan") &&
+    !q.includes("deepan") &&
+    !q.includes("balapan") &&
+    !q.includes("mokakda") &&
+    !q.includes("nic")
+  ) {
     const po = allPos.find((p) => p.po_number === poNum || p.po_number.includes(poNum));
 
     if (po) {
@@ -953,10 +971,12 @@ export async function processWhatsAppAssistantQuery(text: string): Promise<strin
         (recv > 0 ? ` (Recv: RS ${recv.toLocaleString("en-US")}, Bal: RS ${bal.toLocaleString("en-US")})` : "") +
         `\n📁 *Docs Attached:* ${po.documents?.length || 0}`
       );
-    } else if (isExplicitPo) {
-      return `❌ No PO found for *${poNum}*.`;
+    } else {
+      const isStrictPoQuery = /^(?:check\s+|view\s+|find\s+|show\s+|get\s+)?(?:po|p\.o\.|purchase\s*order)\s*#?\s*[:=\-#]?\s*\d+$/i.test(q.trim());
+      if (isStrictPoQuery) {
+        return `❌ No PO found for *${poNum}*.`;
+      }
     }
-    // If not explicitly requested as PO, fall through to other handlers
   }
 
   // 4. Unpaid / Due / Pending query

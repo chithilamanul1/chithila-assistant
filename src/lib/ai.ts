@@ -391,27 +391,32 @@ CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
   Extract driverName, nickname, driverNic, driverPhone, defaultVehicle.
 
 - For "CREATE_PASS":
-  Triggered when the user asks for a day pass, airforce pass, BIA pass, or security pass (e.g., "Pass for Dinesh, lorry 8993 tomorrow", "Dinesh ta pass ekak danna heta", "airforce pass ekak hadanna bmk bandara ,2090201088285v .0775220563 , today").
+  Triggered when the user asks for a day pass, airforce pass, BIA pass, or security pass (e.g., "Pass for Dinesh, lorry 8993 tomorrow", "Send a pass for Dinesh from Lorry 8993", "Dinesh ta pass ekak danna heta", "airforce pass ekak hadanna bmk bandara ,2090201088285v .0775220563 , today").
   CRITICAL:
   - Extract driverName EXACTLY as specified by user (e.g. "Dinesh", "Bandara", "Sarath", "B.M.K. Bandara"). NEVER replace or hallucinate dummy names or initials like "B. M. D. K. Bandara" unless the user explicitly said Bandara!
-  - If user mentions NIC/ID (e.g. "2090201088285v"), extract driverNic. If omitted, set to null so the database driver profile memory can fill it.
+  - If user mentions NIC/ID (e.g. "2090201088285v", "199012345678"), extract driverNic. If omitted, set to null so the database driver profile memory can fill it.
   - If user mentions phone, extract driverPhone. If omitted, set to null.
-  - If user mentions vehicle/lorry (e.g. "8993"), extract vehicleNumber as "WP PP - 8993". If omitted, leave null so driver profile default can fill it.
+  - If user mentions vehicle/lorry (e.g. "from Lorry 8993", "lorry 4239", "WP PP - 8993"), extract vehicleNumber as formatted (e.g. "WP PP - 8993" or "WP PP - 4239"). If omitted, leave null so driver profile default can fill it.
   - visitDate: "today" or "tomorrow" or specific date.
 
+- For "ADD_PO":
+  Triggered ONLY when the user explicitly asks to add or register a new transport Purchase Order (PO) to the logistics fleet dashboard.
+  Examples: "add po 4521 for Hayleys", "new po 8821 lorry 8993".
+  CRITICAL: Do NOT use "ADD_PO" for project proposals, quotations, IT invoices, or receipts! A project proposal or quotation is ALWAYS "SERANEX_PROPOSAL"!
+
 - For "SERANEX_PROPOSAL":
-  Triggered when user asks to create or generate a project proposal, quotation, or scope document for Seranex.
-  Examples: "Seranex proposal ekak hadanna client: MAS Holdings, project: AI Chatbot, price: 150000", "proposal for ABC logistics website 120,000 LKR", "project proposal for Apex Soft 200,000".
+  Triggered when user asks to create or generate a project proposal, quotation, scope document, or pricing plan for Seranex or any software/digital project.
+  Examples: "create a project proposal for a customer with specific pricing details", "Seranex proposal ekak hadanna client: MAS Holdings, project: AI Chatbot, price: 150000", "proposal for ABC logistics website 120,000 LKR", "project proposal for Apex Soft 200,000", "quotation ekak hadanna", "project proposal ekak".
   Extract clientName, projectTitle, projectGoal, totalLkr, itemsList.
 
 - For "SERANEX_RECEIPT":
-  Triggered when user asks for a payment receipt for Seranex.
-  Examples: "Seranex receipt ekak hadanna client: Apex Soft, amount: 50,000", "receipt for MAS 75000".
+  Triggered when user asks for a payment receipt for Seranex or any digital project.
+  Examples: "Seranex receipt ekak hadanna client: Apex Soft, amount: 50,000", "receipt for MAS 75000", "resit ekak hadanna", "official receipt for client".
   Extract clientName, projectTitle, totalLkr.
 
 - For "SERANEX_INVOICE":
   Triggered when user asks for an IT / digital software invoice for Seranex.
-  Examples: "Seranex invoice client: Apex Soft, amount: 80,000", "IT invoice for Seranex client MAS 120000".
+  Examples: "Seranex invoice client: Apex Soft, amount: 80,000", "IT invoice for Seranex client MAS 120000", "invoice for software development 95000".
   Extract clientName, clientCompany, clientEmail, totalLkr, currency, itemsList.
 
 - For "CHITHILA_INVOICE":

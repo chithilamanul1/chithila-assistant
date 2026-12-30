@@ -3847,12 +3847,21 @@ export async function upsertAirforceDriverProfile(params: {
     try {
       const existingRes = await pg.query(
         `SELECT * FROM airforce_driver_profiles 
-         WHERE LOWER(nickname) = $1 OR driver_id_card = $2 OR LOWER(driver_name) = $3 LIMIT 1`,
-        [cleanNick, cleanNic, cleanName.toLowerCase()]
+         WHERE LOWER(nickname) = $1 OR LOWER(driver_name) = $2 LIMIT 1`,
+        [cleanNick, cleanName.toLowerCase()]
       );
 
-      if (existingRes.rows.length > 0) {
-        const id = existingRes.rows[0].id;
+      let targetRow = existingRes.rows[0];
+      if (!targetRow && cleanNic && cleanNic !== "870920326V") {
+        const byNicRes = await pg.query(
+          `SELECT * FROM airforce_driver_profiles WHERE driver_id_card = $1 LIMIT 1`,
+          [cleanNic]
+        );
+        if (byNicRes.rows.length > 0) targetRow = byNicRes.rows[0];
+      }
+
+      if (targetRow) {
+        const id = targetRow.id;
         const res = await pg.query(
           `UPDATE airforce_driver_profiles SET
             driver_name = $1,
