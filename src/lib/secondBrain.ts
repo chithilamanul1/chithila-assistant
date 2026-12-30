@@ -570,10 +570,8 @@ export async function synthesizeMemoraeRecallWithAI(params: {
   memories: string[];
   userName: string;
 }): Promise<string | null> {
-  const apiKey = (
-    process.env.GEMINI_API_KEY ||
-    "AIzaSyByWPPi-4xYbdOMora8K3H_1XmzwPQ_vxM"
-  ).trim();
+  const openRouterKey = (process.env.OPENROUTER_API_KEY || "").trim();
+  const directGeminiKey = (process.env.GEMINI_API_KEY || "").trim();
 
   const prompt =
     `You are the Memorae personal Second Brain AI for ${params.userName} in Sri Lanka.\n` +
@@ -585,25 +583,61 @@ export async function synthesizeMemoraeRecallWithAI(params: {
     `If asked in Sinhala/Singlish, answer warmly in matching Sinhala/Singlish.\n` +
     `Do not say 'According to your notes' or 'Based on your memory'. Answer directly like a smart friend with a photographic memory!`;
 
-  try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
-      {
+  // 1. Primary Engine: OpenRouter (Fast & Resilient)
+  if (openRouterKey) {
+    try {
+      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          Authorization: `Bearer ${openRouterKey}`,
+          "Content-Type": "application/json",
+          "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk",
+          "X-Title": "Chithila Second Brain Recall",
+        },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.2, maxOutputTokens: 150 },
+          model: "google/gemini-2.5-flash-lite",
+          messages: [{ role: "user", content: prompt }],
+          temperature: 0.2,
+          max_tokens: 180,
         }),
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(7000),
+      });
+
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const reply = data?.choices?.[0]?.message?.content?.trim();
+        if (reply) return reply;
       }
-    );
-    if (!res.ok) return null;
-    const data = await res.json().catch(() => null);
-    return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
-  } catch {
-    return null;
+    } catch (err) {
+      console.warn("[OpenRouter Memory Recall Exception]", err);
+    }
   }
+
+  // 2. Secondary Engine: Direct Google Gemini API
+  if (directGeminiKey && !directGeminiKey.includes("ByWPPi")) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${directGeminiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.2, maxOutputTokens: 150 },
+          }),
+          signal: AbortSignal.timeout(6000),
+        }
+      );
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
 }
 
 /**

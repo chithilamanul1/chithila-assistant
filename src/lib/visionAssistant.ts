@@ -27,10 +27,8 @@ export async function analyzeWhatsAppPhotoWithVision(params: {
   mimeType?: string;
   caption?: string;
 }): Promise<VisionAnalysisResult | null> {
-  const apiKey = (
-    process.env.GEMINI_API_KEY ||
-    "AIzaSyByWPPi-4xYbdOMora8K3H_1XmzwPQ_vxM"
-  ).trim();
+  const openRouterKey = (process.env.OPENROUTER_API_KEY || "").trim();
+  const directGeminiKey = (process.env.GEMINI_API_KEY || "").trim();
 
   if (!params.base64Image) return null;
 
@@ -72,55 +70,102 @@ Return strict JSON with this schema:
 
 Return ONLY valid JSON. No markdown code blocks or extra text.`;
 
-  try {
-    const userPrompt = params.caption?.trim()
-      ? `User sent this photo with caption: "${params.caption}". Extract details accordingly.`
-      : `Analyze this photo and extract all key dates, amounts, names, or tasks.`;
+  const userPrompt = params.caption?.trim()
+    ? `User sent this photo with caption: "${params.caption}". Extract details accordingly.`
+    : `Analyze this photo and extract all key dates, amounts, names, or tasks.`;
 
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
-      {
+  // 1. Primary Engine: OpenRouter Vision (Fast & Paid)
+  if (openRouterKey) {
+    try {
+      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          Authorization: `Bearer ${openRouterKey}`,
+          "Content-Type": "application/json",
+          "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk",
+          "X-Title": "Chithila Transport Vision AI",
+        },
         body: JSON.stringify({
-          contents: [
+          model: "google/gemini-2.5-flash-lite",
+          messages: [
             {
-              parts: [
-                { text: systemInstruction },
-                { text: userPrompt },
+              role: "user",
+              content: [
+                { type: "text", text: `${systemInstruction}\n\n${userPrompt}` },
                 {
-                  inlineData: {
-                    mimeType,
-                    data: cleanBase64,
+                  type: "image_url",
+                  image_url: {
+                    url: `data:${mimeType};base64,${cleanBase64}`,
                   },
                 },
               ],
             },
           ],
-          generationConfig: {
-            temperature: 0.1,
-            maxOutputTokens: 600,
-          },
         }),
-        signal: AbortSignal.timeout(18000),
+        signal: AbortSignal.timeout(20000),
+      });
+
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const textOutput = data?.choices?.[0]?.message?.content?.trim() || "";
+        const jsonMatch = textOutput.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          return JSON.parse(jsonMatch[0]) as VisionAnalysisResult;
+        }
+      } else {
+        console.warn("[OpenRouter Vision HTTP Error]", res.status, await res.text().catch(() => ""));
       }
-    );
-
-    if (!res.ok) {
-      console.warn("[Vision API HTTP Error]", res.status, await res.text().catch(() => ""));
-      return null;
+    } catch (err) {
+      console.warn("[OpenRouter Vision Exception]", err);
     }
-
-    const data = await res.json().catch(() => null);
-    const textOutput = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
-    const jsonMatch = textOutput.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return null;
-
-    return JSON.parse(jsonMatch[0]) as VisionAnalysisResult;
-  } catch (err) {
-    console.warn("[Vision Analysis Exception]", err);
-    return null;
   }
+
+  // 2. Secondary Engine: Direct Google Gemini API
+  if (directGeminiKey && !directGeminiKey.includes("ByWPPi")) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${directGeminiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: systemInstruction },
+                  { text: userPrompt },
+                  {
+                    inlineData: {
+                      mimeType,
+                      data: cleanBase64,
+                    },
+                  },
+                ],
+              },
+            ],
+            generationConfig: {
+              temperature: 0.1,
+              maxOutputTokens: 600,
+            },
+          }),
+          signal: AbortSignal.timeout(18000),
+        }
+      );
+
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const textOutput = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
+        const jsonMatch = textOutput.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          return JSON.parse(jsonMatch[0]) as VisionAnalysisResult;
+        }
+      }
+    } catch (err) {
+      console.warn("[Direct Gemini Vision Exception]", err);
+    }
+  }
+
+  return null;
 }
 
 /**
