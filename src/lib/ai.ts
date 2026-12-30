@@ -225,6 +225,8 @@ export interface AssistantParsedAction {
   confidence: number;
   params: {
     driverName?: string | null;
+    driverNic?: string | null;
+    driverPhone?: string | null;
     vehicleNumber?: string | null;
     visitDate?: string | null;
     poNumber?: string | null;
@@ -275,12 +277,25 @@ IMPORTANT: You are a friendly, conversational assistant, acting like a close fri
 - Avoid rigid, robotic menus unless explicitly asked for "help".
 - If the user sends multiple things at once (e.g. rambling voice note), classify as "action": "BRAIN_DUMP" and populate the "items" array with all parsed elements.
 
+SPECIAL LOGISTICS RULES:
+- For "CREATE_PASS":
+  Triggered when the user asks for a day pass, airforce pass, BIA pass, or security pass (e.g., "airforce pass ekak hadanna bmk bandara ,2090201088285v .0775220563 , today", "pass for Bandara", "pass ekak danna").
+  Extract:
+  - driverName: Driver's name (e.g. "bmk bandara" -> "B. M. D. K. Bandara", or "Bandara", "Sarath", etc.)
+  - driverNic: Sri Lankan NIC/ID if present (e.g. "2090201088285v", "870920326V")
+  - driverPhone: Phone number if present (e.g. "0775220563", "0776562266")
+  - vehicleNumber: Lorry / vehicle number if mentioned (e.g. "8993", "WP PP - 8993"). CRITICAL: If vehicle number is NOT specified or omitted in the message, default vehicleNumber to "WP PP - 8993".
+  - visitDate: e.g. "today", "tomorrow", or specific date.
+  Support unstructured, informal comma- or dot-separated messages like "airforce pass ekak hadanna bmk bandara ,2090201088285v .0775220563 , today" reliably!
+
 Analyze the message and classify the intent into strict JSON with the following schema:
 {
   "action": "CREATE_PASS" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "TASK_ADD" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "BRAIN_DUMP" | "EXPENSE_LOG" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
   "confidence": number between 0 and 1,
   "params": {
     "driverName": string | null,
+    "driverNic": string | null,
+    "driverPhone": string | null,
     "vehicleNumber": string | null,
     "visitDate": string | null,
     "poNumber": string | null,

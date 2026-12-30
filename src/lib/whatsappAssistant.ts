@@ -693,21 +693,41 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     const driverIdCard = matchedDriver?.id_card || matchedDriver?.nic_number || "";
     const driverPhone = matchedDriver?.phone || "";
 
-    // Field-level extractions from text (e.g. "Driver: B. M. D. K. Bandara, NIC: 870920326V, Vehicle: WP PP-8993, Phone: 0776562266")
+    // Field-level extractions from text (e.g. "Driver: B. M. D. K. Bandara, NIC: 870920326V, Vehicle: WP PP-8993, Phone: 0776562266" or informal "airforce pass ekak hadanna bmk bandara ,2090201088285v .0775220563 , today")
     const driverFieldMatch = text.match(/(?:driver|nama|name)\s*[:=\-]?\s*([a-zA-Z\.\s]{3,35})(?:,|\n|\.|\bnic\b|\bvehicle\b|\bphone\b|\blorry\b|$)/i);
-    const nicFieldMatch = text.match(/(?:nic|id(?:\s+card)?|identity)\s*[:=\-]?\s*([0-9]{9}[vVxX]|[0-9]{12})/i);
-    const phoneFieldMatch = text.match(/(?:phone|mobile|tel|call|number)\s*[:=\-]?\s*([0-9\s+]{9,15})/i);
+    const nicFieldMatch =
+      text.match(/(?:nic|id(?:\s+card)?|identity)\s*[:=\-]?\s*([0-9]{9,14}[vVxX]?)/i) ||
+      text.match(/\b([0-9]{9,14}[vVxX])\b/i) ||
+      text.match(/\b([0-9]{12})\b/);
+    const phoneFieldMatch =
+      text.match(/(?:phone|mobile|tel|call|number)\s*[:=\-]?\s*([0-9\s+]{9,15})/i) ||
+      text.match(/\b(07\d{8}|947\d{8}|\+947\d{8})\b/);
 
     let finalDriverName = (driverFieldMatch ? driverFieldMatch[1].trim() : driverName);
     if (!finalDriverName) {
-      if (lower.includes("bandara")) finalDriverName = "B. M. D. K. Bandara";
+      if (lower.includes("bmk") || lower.includes("bandara")) finalDriverName = "B. M. D. K. Bandara";
       else if (lower.includes("sarath")) finalDriverName = "Sarath";
       else if (lower.includes("nimal")) finalDriverName = "Nimal";
       else {
-        const forMatch = text.match(/pass\s+(?:for\s+)?([a-zA-Z\s]{3,20})(?:,|\s+lorry|\s+vehicle|\s+tomorrow|\s+today|$)/i);
-        if (forMatch && !forMatch[1].toLowerCase().includes("ekak")) {
-          finalDriverName = forMatch[1].trim();
+        const informalMatch = text.match(/(?:pass\s+ekak\s+hadanna|pass\s+hadanna|hadanna|hdpn|create\s+pass|pass\s+for|pass)\s+([a-zA-Z\.\s]{2,25})(?:,|\.|\n|$)/i);
+        if (informalMatch && !informalMatch[1].toLowerCase().includes("ekak") && !informalMatch[1].toLowerCase().includes("pass")) {
+          finalDriverName = informalMatch[1].trim();
         }
+      }
+    }
+    if (finalDriverName && (finalDriverName.toLowerCase().includes("bmk") || finalDriverName.toLowerCase().includes("bandara"))) {
+      finalDriverName = "B. M. D. K. Bandara";
+    }
+
+    // Default vehicle to driver's assigned vehicle or Chithila primary fleet lorry (WP PP - 8993)
+    if (!vehicleNo) {
+      if (matchedDriver?.assigned_vehicle) {
+        const rawVeh = matchedDriver.assigned_vehicle.trim();
+        vehicleNo = rawVeh.toUpperCase().startsWith("WP")
+          ? rawVeh.toUpperCase()
+          : `WP PP - ${rawVeh.replace(/\D/g, "")}`;
+      } else {
+        vehicleNo = "WP PP - 8993";
       }
     }
 
@@ -1061,11 +1081,17 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
         const pLower = p.driverName.toLowerCase();
         matchedDriver = drivers.find((d) => (d.full_name || d.username).toLowerCase().includes(pLower)) || null;
       }
-      const vehicleNo = p.vehicleNumber || (matchedDriver?.assigned_vehicle ? `WP PP - ${matchedDriver.assigned_vehicle.replace(/\D/g, "")}` : "");
-      const driverName = matchedDriver?.full_name || p.driverName || "";
-      const driverNic = matchedDriver?.id_card || matchedDriver?.nic_number || "870920326V";
-      const driverPhone = matchedDriver?.phone || senderNumber;
-      const visitDate = parseRelativeDate(p.visitDate || "tomorrow");
+      const vehicleNo =
+        p.vehicleNumber ||
+        (matchedDriver?.assigned_vehicle ? (matchedDriver.assigned_vehicle.startsWith("WP") ? matchedDriver.assigned_vehicle : `WP PP - ${matchedDriver.assigned_vehicle.replace(/\D/g, "")}`) : "") ||
+        "WP PP - 8993";
+      let driverName = matchedDriver?.full_name || p.driverName || "B. M. D. K. Bandara";
+      if (driverName.toLowerCase().includes("bmk") || driverName.toLowerCase().includes("bandara")) {
+        driverName = "B. M. D. K. Bandara";
+      }
+      const driverNic = p.driverNic || matchedDriver?.id_card || matchedDriver?.nic_number || "870920326V";
+      const driverPhone = p.driverPhone || matchedDriver?.phone || senderNumber;
+      const visitDate = parseRelativeDate(p.visitDate || "today");
 
       if (vehicleNo && driverName) {
         return handleImmediatePassGeneration({
