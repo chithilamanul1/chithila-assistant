@@ -1,20 +1,36 @@
 import { Pool } from "pg";
 
-let pool: Pool | null = null;
-let migrationPromise: Promise<void> | null = null;
-let isPgUnavailable = false;
+interface GlobalPgState {
+  _chithilaPgPool?: Pool | null;
+  _chithilaMigrationPromise?: Promise<void> | null;
+  _chithilaPgUnavailable?: boolean;
+}
+
+const globalForPg = globalThis as unknown as GlobalPgState;
+
+export function markPgUnavailable(err?: unknown): void {
+  globalForPg._chithilaPgUnavailable = true;
+  if (globalForPg._chithilaPgPool) {
+    try {
+      void globalForPg._chithilaPgPool.end().catch(() => {});
+    } catch {}
+    globalForPg._chithilaPgPool = null;
+  }
+}
 
 export function isPostgresConfigured(): boolean {
-  if (isPgUnavailable) return false;
-  return Boolean(process.env.DATABASE_URL?.trim());
+  if (globalForPg._chithilaPgUnavailable) return false;
+  const url = process.env.DATABASE_URL?.trim();
+  if (!url) return false;
+  return true;
 }
 
 export function getPgPool(): Pool | null {
-  if (isPgUnavailable || !isPostgresConfigured()) return null;
-  if (pool) return pool;
+  if (globalForPg._chithilaPgUnavailable || !isPostgresConfigured()) return null;
+  if (globalForPg._chithilaPgPool) return globalForPg._chithilaPgPool;
 
   try {
-    pool = new Pool({
+    const pool = new Pool({
       connectionString: process.env.DATABASE_URL,
       max: 10,
       connectionTimeoutMillis: 2000,
@@ -23,35 +39,37 @@ export function getPgPool(): Pool | null {
     pool.on("error", (err) => {
       const msg = (err as Error)?.message || String(err);
       if (msg.includes("ENOTFOUND") || msg.includes("ECONNREFUSED")) {
-        isPgUnavailable = true;
+        markPgUnavailable(err);
       }
       console.warn("[Postgres Background Error]:", msg);
     });
 
-    if (!migrationPromise) {
+    globalForPg._chithilaPgPool = pool;
+
+    if (!globalForPg._chithilaMigrationPromise) {
       void migratePgConstraints(pool).catch((err) => {
         console.warn("[Postgres Migration Note]:", (err as Error)?.message || err);
       });
     }
   } catch (err) {
     console.warn("[Postgres Init Error]:", (err as Error)?.message || err);
-    isPgUnavailable = true;
+    markPgUnavailable(err);
     return null;
   }
 
-  return pool;
+  return globalForPg._chithilaPgPool || null;
 }
 
 export async function migratePgConstraints(pgPool: Pool): Promise<void> {
-  if (migrationPromise) {
-    return migrationPromise;
+  if (globalForPg._chithilaMigrationPromise) {
+    return globalForPg._chithilaMigrationPromise;
   }
-  migrationPromise = (async () => {
+  globalForPg._chithilaMigrationPromise = (async () => {
     // Test connectivity first so we don't spam errors when Postgres is not in Docker network
     try {
       await pgPool.query("SELECT 1");
     } catch (testErr) {
-      isPgUnavailable = true;
+      markPgUnavailable(testErr);
       console.log(
         `[Postgres] Database server unreachable (${(testErr as Error)?.message || testErr}). Operating in resilient High-Speed Local JSON File Store mode.`
       );
@@ -446,5 +464,5 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
       }
     }
   })();
-  return migrationPromise;
+  return globalForPg._chithilaMigrationPromise!;
 }

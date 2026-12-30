@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { getMongoDb } from "./mongo";
-import { getPgPool } from "./pg";
+import { getPgPool, markPgUnavailable } from "./pg";
 import { getSupabaseAdmin } from "./supabase";
 import type {
   AirforcePassRecord,
@@ -3879,7 +3879,7 @@ export async function isWaMessageDuplicate(messageId: string): Promise<boolean> 
       const res = await pg.query("SELECT message_id FROM wa_messages WHERE message_id = $1", [messageId]);
       return res.rows.length > 0;
     } catch (err) {
-      console.warn("Postgres isWaMessageDuplicate query error:", err);
+      markPgUnavailable(err);
     }
   }
 
@@ -3930,7 +3930,7 @@ export async function recordWaMessage(entry: {
         ]
       );
     } catch (err) {
-      console.warn("Postgres recordWaMessage insert error:", err);
+      markPgUnavailable(err);
     }
   }
 
