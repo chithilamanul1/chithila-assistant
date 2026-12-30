@@ -325,16 +325,11 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     return { handled: true, ignored: "empty_text" };
   }
 
-  // 4. Verify sender allowlist
+  // 4. Verify sender allowlist (silently ignore non-authorized senders as requested)
   const { authorized, user, isDad } = await isAllowlistedSender(senderNumber);
   if (!authorized) {
-    console.warn(`[UNAUTHORIZED WA ATTEMPT] Sender: ${senderNumber}, message: "${text}"`);
-    const rejection =
-      `⚠️ *Access Restricted*\n\n` +
-      `This automated WhatsApp dispatch assistant is only accessible to authorized Chithila Transport personnel.\n` +
-      `Your number (${senderNumber}) is not registered in the system.`;
-    await sendEvolutionWhatsApp({ to: senderNumber, message: rejection });
-    return { handled: true, replyText: rejection };
+    console.log(`[IGNORED NON-ADMIN WA MESSAGE] Sender: ${senderNumber}, message: "${text}"`);
+    return { handled: true, ignored: "unauthorized_sender" };
   }
 
   // 5. Check if user has an active pending confirmation (1 Confirm / 2 Edit / 3 Cancel)
