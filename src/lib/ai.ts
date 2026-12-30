@@ -106,7 +106,7 @@ export async function analyzeMessageWithAI(params: {
   const chosenModel =
     model?.trim() ||
     process.env.OPENROUTER_MODEL?.trim() ||
-    "google/gemini-2.5-flash-lite";
+    "google/gemini-2.5-flash-pro";
 
   const candidateList = openPOs.slice(0, 40).map((po) => ({
     po_number: po.po_number,
@@ -260,7 +260,7 @@ export async function parseAssistantBrainIntentWithAI(params: {
   let chosenModel =
     params.model?.trim() ||
     process.env.OPENROUTER_MODEL?.trim() ||
-    "google/gemini-2.5-flash-lite";
+    "google/gemini-2.5-flash-pro";
 
   if (chosenModel === "google/gemini-2.5-flash") {
     chosenModel = "google/gemini-2.5-flash-lite";

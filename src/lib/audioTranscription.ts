@@ -44,11 +44,11 @@ export async function transcribeSinhalaAudio(params: TranscribeAudioParams): Pro
       "• 'unpaid summary eka ewanna'\n" +
       "• 'ref 19 details monawada'\n" +
       "• 'remind me tomorrow morning to check pass office'\n\n" +
-      "Transcribe the audio accurately and faithfully into clear, readable Singlish or Sinhala, keeping names, vehicle numbers, phone numbers, NICs, and money amounts exact.\n" +
+      "Translate the Sinhala meaning cleanly into English or clear Singlish so the system can extract intent, keeping names, vehicle numbers, phone numbers, NICs, and money amounts exact.\n" +
       "Output ONLY the transcribed text. Do not include any greeting, intro, conversational filler, quotation marks, or markdown explanations.";
 
     const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
