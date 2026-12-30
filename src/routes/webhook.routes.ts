@@ -4,7 +4,7 @@ import { eventRepository } from "../db/repositories/event.repository";
 import { incomingMessagesQueue } from "../queues/queues";
 
 export const webhookRoutes: FastifyPluginAsync = async (fastify) => {
-  fastify.post("/webhook/evolution", async (request, reply) => {
+  const handleEvolutionWebhook = async (request: any, reply: any) => {
     const payload = request.body as Record<string, any>;
 
     if (!payload || typeof payload !== "object") {
@@ -27,7 +27,8 @@ export const webhookRoutes: FastifyPluginAsync = async (fastify) => {
     const message = data.message || {};
 
     const messageId = key.id || data.id;
-    const remoteJid = key.remoteJid || data.remoteJid || "";
+    // Handle LID and phone JID (Evolution v2)
+    const remoteJid = key.remoteJidAlt || key.remoteJid || data.remoteJidAlt || data.remoteJid || "";
     const fromMe = Boolean(key.fromMe ?? data.fromMe);
     const senderName = data.pushName || data.senderName;
 
@@ -87,5 +88,8 @@ export const webhookRoutes: FastifyPluginAsync = async (fastify) => {
     });
 
     return reply.code(200).send({ status: "queued", messageId });
-  });
+  };
+
+  fastify.post("/webhook/evolution", handleEvolutionWebhook);
+  fastify.post("/api/whatsapp/webhook", handleEvolutionWebhook);
 };
