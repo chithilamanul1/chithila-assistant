@@ -235,6 +235,9 @@ async function handleImmediatePassGeneration(params: {
     mimeType: "application/pdf",
   });
 
+  const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk").replace(/\/$/, "");
+  const directPdfUrl = `${appUrl}/api/passes/${pass.id}/download?ref=${encodeURIComponent(pass.pass_ref)}`;
+
   // 6. Set pending action for emailing the pass if user replies 1
   await createPendingAction({
     phone: senderNumber,
@@ -254,22 +257,24 @@ async function handleImmediatePassGeneration(params: {
   const isSinhala = rawText.toLowerCase().includes("ekak") || rawText.toLowerCase().includes("hadanna") || /[\u0D80-\u0DFF]/.test(rawText);
 
   const followUpMsg = isSinhala
-    ? `✅ *Air Force BIA Pass PDF එක WhatsApp එකට එව්වා!*\n` +
+    ? `✅ *Air Force BIA Pass එක සූදානම්!*\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `📄 *Ref:* ${pass.pass_ref}\n` +
       `👤 *රියදුරු:* ${driverName} (${driverIdCard})\n` +
       `🚛 *ලොරිය:* ${vehicleNumber}\n` +
       `📅 *දිනය:* ${visitDate}\n` +
+      `🔗 *PDF Link:* ${directPdfUrl}\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `මේ pass එක කෙලින්ම Air Force BIA (*passofficebia@gmail.com*) එකට email කරන්නද?\n\n` +
       `*1* — ඔව්, Email කරන්න\n` +
       `*3* — එපා, Skip කරන්න`
-    : `✅ *Air Force BIA Pass PDF created and sent above!*\n` +
+    : `✅ *Air Force BIA Pass is ready!*\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `📄 *Ref:* ${pass.pass_ref}\n` +
       `👤 *Driver:* ${driverName} (${driverIdCard})\n` +
       `🚛 *Vehicle:* ${vehicleNumber}\n` +
       `📅 *Visit Date:* ${visitDate}\n` +
+      `🔗 *PDF Link:* ${directPdfUrl}\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `Would you like me to email this pass directly to Air Force BIA (*passofficebia@gmail.com*)?\n\n` +
       `*1* — Yes, Email to Air Force BIA\n` +
@@ -311,10 +316,9 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     });
   }
 
-  // Prefer msg.remoteJid if it is a WhatsApp Linked Device JID (@lid) so replies are delivered directly to the active chat
-  const senderNumber = msg.remoteJid.endsWith("@lid")
-    ? msg.remoteJid
-    : (canonicalSriLankaNumber(msg.senderPhone) || msg.senderPhone.replace(/\D/g, ""));
+  // Canonicalize to clean telephone number (e.g. 94775220563) so both text and media are always routable by Evolution API
+  const senderPhoneCanonical = canonicalSriLankaNumber(msg.senderPhone) || msg.senderPhone.replace(/\D/g, "");
+  const senderNumber = senderPhoneCanonical || (msg.remoteJid ? msg.remoteJid.replace(/@.*$/, "").replace(/\D/g, "") : "");
   const text = (msg.body || "").trim();
   if (!text) {
     return { handled: true, ignored: "empty_text" };
@@ -419,9 +423,13 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
           expiresInMinutes: 20,
         });
 
+        const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk").replace(/\/$/, "");
+        const directPdfUrl = `${appUrl}/api/passes/${pass.id}/download?ref=${encodeURIComponent(pass.pass_ref)}`;
+
         const followUp =
           `✅ *Pass Created Successfully!*\n` +
-          `Ref: *${pass.pass_ref}* | Lorry: *${p.vehicleNumber}*\n\n` +
+          `Ref: *${pass.pass_ref}* | Lorry: *${p.vehicleNumber}*\n` +
+          `🔗 *PDF Link:* ${directPdfUrl}\n\n` +
           `Would you like me to email this pass directly to Air Force BIA (*passofficebia@gmail.com*)?\n\n` +
           `Reply with a number:\n` +
           `*1* — Yes, Email to Air Force BIA\n` +
@@ -447,6 +455,20 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
           pdfBuffer,
           recipientOverride: pending.payload.recipient || "passofficebia@gmail.com",
         });
+
+        const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk").replace(/\/$/, "");
+        const directPdfUrl = `${appUrl}/api/passes/${pass.id}/download?ref=${encodeURIComponent(pass.pass_ref)}`;
+
+        if (!emailResult.success || emailResult.provider === "simulated" || (emailResult as any).provider === "failed") {
+          await updateAirforcePassStatus(pass.id, "PDF_READY");
+          const failMsg =
+            `⚠️ *Email යැවීමට නොහැකි විය!*\n\n` +
+            `Server එකේ SMTP credentials (SMTP_USER / SMTP_PASS හෝ TITAN) configure කර නැත.\n\n` +
+            `📄 Pass PDF එක WhatsApp වෙතින් හෝ පහත link එකෙන් download කර කෙලින්ම *${emailResult.recipient}* වෙත forward කරන්න:\n` +
+            `🔗 ${directPdfUrl}`;
+          await sendEvolutionWhatsApp({ to: senderNumber, message: failMsg });
+          return { handled: true, replyText: failMsg };
+        }
 
         await updateAirforcePassStatus(pass.id, "EMAILED", {
           email_to: emailResult.recipient,

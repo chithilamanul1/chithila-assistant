@@ -645,7 +645,11 @@ export interface EvolutionSendMediaParams {
 export async function sendEvolutionMedia(params: EvolutionSendMediaParams): Promise<{ ok: boolean; error?: string; messageId?: string }> {
   const { apiUrl, apiKey, instance, enabled } = await getEvolutionConfig();
 
-  const targetNumber = resolveEvolutionNumber(params.to);
+  let targetNumber = resolveEvolutionNumber(params.to);
+  // Strip any @lid or @s.whatsapp.net JID suffix for media dispatch
+  if (targetNumber.includes("@")) {
+    targetNumber = targetNumber.replace(/@.*$/, "");
+  }
   if (!targetNumber) {
     return { ok: false, error: "Invalid target phone number" };
   }
@@ -653,16 +657,14 @@ export async function sendEvolutionMedia(params: EvolutionSendMediaParams): Prom
   const mimeType = params.mimeType || "application/pdf";
   const mediaType = mimeType.startsWith("image/") ? "image" : "document";
 
-  let mediaPayload = params.mediaUrl;
-  if (!mediaPayload) {
-    let base64 = params.mediaBase64;
-    if (!base64 && params.mediaBuffer) {
-      base64 = params.mediaBuffer.toString("base64");
-    }
-    if (base64) {
-      mediaPayload = base64.startsWith("data:") ? base64 : `data:${mimeType};base64,${base64}`;
-    }
+  let rawBase64 = params.mediaBase64 || "";
+  if (!rawBase64 && params.mediaBuffer) {
+    rawBase64 = params.mediaBuffer.toString("base64");
   }
+
+  const cleanBase64 = rawBase64.replace(/^data:[^;]+;base64,/, "").trim();
+  const dataUri = cleanBase64 ? `data:${mimeType};base64,${cleanBase64}` : "";
+  const mediaPayload = params.mediaUrl || cleanBase64;
 
   if (!mediaPayload) {
     return { ok: false, error: "No media payload provided" };
@@ -670,6 +672,7 @@ export async function sendEvolutionMedia(params: EvolutionSendMediaParams): Prom
 
   if (apiUrl && apiKey && enabled !== false) {
     try {
+      // 1. First attempt: Standard Evolution v2 JSON with clean base64
       const res = await fetch(`${apiUrl}/message/sendMedia/${instance}`, {
         method: "POST",
         headers: {
@@ -682,9 +685,9 @@ export async function sendEvolutionMedia(params: EvolutionSendMediaParams): Prom
           mimetype: mimeType,
           caption: params.caption || "",
           fileName: params.fileName,
-          media: mediaPayload,
+          media: cleanBase64,
           options: {
-            delay: 1500,
+            delay: 1200,
             presence: "composing",
           },
         }),
@@ -692,8 +695,61 @@ export async function sendEvolutionMedia(params: EvolutionSendMediaParams): Prom
       });
 
       const data = await res.json().catch(() => ({}));
-      if (res.ok) {
+      if (res.ok && (data?.key?.id || data?.id || data?.status === "PENDING" || data?.status === "SUCCESS")) {
+        console.log(`[Evolution Media] Sent ${params.fileName} successfully to ${targetNumber}`);
         return { ok: true, messageId: data?.key?.id || data?.id };
+      }
+
+      // 2. Second attempt: Try with Data URI
+      if (dataUri) {
+        const res2 = await fetch(`${apiUrl}/message/sendMedia/${instance}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: apiKey,
+          },
+          body: JSON.stringify({
+            number: targetNumber,
+            mediatype: mediaType,
+            mimetype: mimeType,
+            caption: params.caption || "",
+            fileName: params.fileName,
+            media: dataUri,
+          }),
+          signal: AbortSignal.timeout(25000),
+        });
+
+        const data2 = await res2.json().catch(() => ({}));
+        if (res2.ok) {
+          console.log(`[Evolution Media] Sent ${params.fileName} via data URI to ${targetNumber}`);
+          return { ok: true, messageId: data2?.key?.id || data2?.id };
+        }
+      }
+
+      // 3. Third attempt: Try nested mediaMessage structure
+      const res3 = await fetch(`${apiUrl}/message/sendMedia/${instance}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: apiKey,
+        },
+        body: JSON.stringify({
+          number: targetNumber,
+          mediaMessage: {
+            mediatype: mediaType,
+            mimetype: mimeType,
+            caption: params.caption || "",
+            fileName: params.fileName,
+            media: cleanBase64,
+          },
+        }),
+        signal: AbortSignal.timeout(25000),
+      });
+
+      const data3 = await res3.json().catch(() => ({}));
+      if (res3.ok) {
+        console.log(`[Evolution Media] Sent ${params.fileName} via mediaMessage to ${targetNumber}`);
+        return { ok: true, messageId: data3?.key?.id || data3?.id };
       }
 
       const errMsg =

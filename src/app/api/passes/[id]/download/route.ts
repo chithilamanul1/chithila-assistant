@@ -7,15 +7,19 @@ export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const user = await getSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized. Please log in." }, { status: 401 });
-  }
-
   const { id } = await params;
   const pass = await getAirforcePassById(id);
   if (!pass || !pass.pdf_path) {
     return NextResponse.json({ error: "Pass PDF not found." }, { status: 404 });
+  }
+
+  const user = await getSessionUser();
+  const url = new URL(req.url);
+  const ref = url.searchParams.get("ref");
+  const isAuthorizedByRef = Boolean(ref && ref.trim() === pass.pass_ref.trim());
+
+  if (!user && !isAuthorizedByRef) {
+    return NextResponse.json({ error: "Unauthorized. Please log in." }, { status: 401 });
   }
 
   try {

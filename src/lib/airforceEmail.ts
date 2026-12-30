@@ -7,7 +7,8 @@ export interface SendAirforcePassEmailResult {
   success: boolean;
   messageId: string;
   recipient: string;
-  provider: "titan" | "gmail" | "simulated";
+  provider: "titan" | "gmail" | "smtp" | "simulated" | "failed";
+  error?: string;
 }
 
 export async function sendAirforcePassEmail(params: {
@@ -99,42 +100,90 @@ export async function sendAirforcePassEmail(params: {
   `;
 
   // 1. Try Titan Mail SMTP if configured
-  if (isTitanMailConfigured()) {
-    const titanEmail = process.env.TITAN_EMAIL!.trim();
-    const transporter = nodemailer.createTransport({
-      host: process.env.TITAN_IMAP_HOST?.replace("imap.", "smtp.") || "smtp.titan.email",
-      port: Number(process.env.TITAN_SMTP_PORT || 465),
-      secure: Number(process.env.TITAN_SMTP_PORT || 465) === 465,
-      auth: {
-        user: titanEmail,
-        pass: process.env.TITAN_PASSWORD!,
-      },
-    });
-
-    const info = await transporter.sendMail({
-      from: `"Chithila Transport Service" <${titanEmail}>`,
-      to: recipient,
-      subject,
-      text: textBody,
-      html: htmlBody,
-      attachments: [
-        {
-          filename: fileName,
-          content: pdfBuffer,
-          contentType: "application/pdf",
+  if (isTitanMailConfigured() || (process.env.TITAN_EMAIL?.trim() && process.env.TITAN_PASSWORD?.trim())) {
+    try {
+      const titanEmail = process.env.TITAN_EMAIL!.trim();
+      const transporter = nodemailer.createTransport({
+        host: process.env.TITAN_SMTP_HOST?.trim() || process.env.TITAN_IMAP_HOST?.replace("imap.", "smtp.") || "smtp.titan.email",
+        port: Number(process.env.TITAN_SMTP_PORT || 465),
+        secure: Number(process.env.TITAN_SMTP_PORT || 465) === 465,
+        auth: {
+          user: titanEmail,
+          pass: process.env.TITAN_PASSWORD!,
         },
-      ],
-    });
+      });
 
-    return {
-      success: true,
-      messageId: info.messageId || `titan-${Date.now()}`,
-      recipient,
-      provider: "titan",
-    };
+      const info = await transporter.sendMail({
+        from: `"Chithila Transport Service" <${titanEmail}>`,
+        to: recipient,
+        subject,
+        text: textBody,
+        html: htmlBody,
+        attachments: [
+          {
+            filename: fileName,
+            content: pdfBuffer,
+            contentType: "application/pdf",
+          },
+        ],
+      });
+
+      return {
+        success: true,
+        messageId: info.messageId || `titan-${Date.now()}`,
+        recipient,
+        provider: "titan",
+      };
+    } catch (err) {
+      console.warn("[AirForce Email] Titan Mail send failed:", err);
+    }
   }
 
-  // 2. Try Gmail OAuth if configured
+  // 2. Try Standard SMTP / Gmail App Password if configured
+  const smtpUser = process.env.SMTP_USER?.trim() || process.env.EMAIL_USER?.trim();
+  const smtpPass = process.env.SMTP_PASS?.trim() || process.env.EMAIL_PASS?.trim() || process.env.GMAIL_APP_PASSWORD?.trim();
+  const smtpHost = process.env.SMTP_HOST?.trim() || "smtp.gmail.com";
+  const smtpPort = Number(process.env.SMTP_PORT || 587);
+
+  if (smtpUser && smtpPass) {
+    try {
+      const transporter = nodemailer.createTransport({
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpPort === 465,
+        auth: {
+          user: smtpUser,
+          pass: smtpPass,
+        },
+      });
+
+      const info = await transporter.sendMail({
+        from: `"Chithila Transport Service" <${smtpUser}>`,
+        to: recipient,
+        subject,
+        text: textBody,
+        html: htmlBody,
+        attachments: [
+          {
+            filename: fileName,
+            content: pdfBuffer,
+            contentType: "application/pdf",
+          },
+        ],
+      });
+
+      return {
+        success: true,
+        messageId: info.messageId || `smtp-${Date.now()}`,
+        recipient,
+        provider: "smtp",
+      };
+    } catch (err) {
+      console.warn("[AirForce Email] SMTP send failed:", err);
+    }
+  }
+
+  // 3. Try Gmail OAuth if configured
   try {
     const auth = await getAuthenticatedGmailClient().catch(() => null);
     if (auth) {
@@ -180,12 +229,13 @@ export async function sendAirforcePassEmail(params: {
     console.warn("Air Force Pass email via Gmail OAuth failed:", err);
   }
 
-  // 3. Simulated fallback if in demo/dev mode without email credentials
-  console.log(`[SIMULATED EMAIL] Sending Air Force Pass to ${recipient} with ${fileName}`);
+  // 4. Return failed status if no email provider credentials exist
+  console.warn(`[AirForce Email Error] No active email credentials (Titan, SMTP, or Gmail OAuth) configured on server.`);
   return {
-    success: true,
-    messageId: `simulated-${Date.now()}`,
+    success: false,
+    messageId: "",
     recipient,
-    provider: "simulated",
+    provider: "failed",
+    error: "No email credentials configured on server (SMTP_USER/SMTP_PASS or TITAN_EMAIL/TITAN_PASSWORD).",
   };
 }
