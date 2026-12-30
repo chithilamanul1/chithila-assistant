@@ -3718,15 +3718,13 @@ export async function listAirforcePasses(limit: number = 100): Promise<AirforceP
         `SELECT * FROM airforce_passes ORDER BY visit_date DESC, created_at DESC LIMIT $1`,
         [limit]
       );
-      if (res.rows.length) {
-        return res.rows.map((row) => ({
-          ...row,
-          visit_date: row.visit_date instanceof Date ? row.visit_date.toISOString().slice(0, 10) : String(row.visit_date),
-          created_at: new Date(row.created_at).toISOString(),
-          updated_at: new Date(row.updated_at).toISOString(),
-          emailed_at: row.emailed_at ? new Date(row.emailed_at).toISOString() : null,
-        }));
-      }
+      return res.rows.map((row) => ({
+        ...row,
+        visit_date: row.visit_date instanceof Date ? row.visit_date.toISOString().slice(0, 10) : String(row.visit_date),
+        created_at: new Date(row.created_at).toISOString(),
+        updated_at: new Date(row.updated_at).toISOString(),
+        emailed_at: row.emailed_at ? new Date(row.emailed_at).toISOString() : null,
+      }));
     } catch (err) {
       console.warn("Postgres list airforce_passes failed, using local store:", err);
     }

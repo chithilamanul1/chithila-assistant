@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
-import { FileText, Send, Download, CheckCircle2, Clock, AlertTriangle, RefreshCw, Eye, ShieldCheck, UserCheck } from "lucide-react";
+import { FileText, Send, Download, CheckCircle2, Clock, AlertTriangle, RefreshCw, Eye, ShieldCheck, UserCheck, Search, X } from "lucide-react";
 import type { AirforcePassRecord } from "@/lib/types";
 
 interface DriverOption {
@@ -35,6 +35,30 @@ export function AirForcePassPanel() {
 
   // Preview State
   const [activePreviewPass, setActivePreviewPass] = useState<AirforcePassRecord | null>(null);
+
+  // Search & Filter State
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"ALL" | "EMAILED" | "PDF_READY">("ALL");
+
+  const filteredPasses = passes.filter((p) => {
+    const q = searchQuery.toLowerCase().trim();
+    const matchesQuery =
+      !q ||
+      (p.pass_ref || "").toLowerCase().includes(q) ||
+      (p.vehicle_number || "").toLowerCase().includes(q) ||
+      (p.driver_name || "").toLowerCase().includes(q) ||
+      (p.driver_id_card || "").toLowerCase().includes(q) ||
+      (p.driver_phone || "").toLowerCase().includes(q) ||
+      (p.visit_date || "").toLowerCase().includes(q) ||
+      (p.notes || "").toLowerCase().includes(q);
+
+    const matchesStatus =
+      statusFilter === "ALL" ||
+      (statusFilter === "EMAILED" && p.status === "EMAILED") ||
+      (statusFilter === "PDF_READY" && p.status !== "EMAILED");
+
+    return matchesQuery && matchesStatus;
+  });
 
   const fetchPasses = useCallback(async () => {
     setLoading(true);
@@ -486,21 +510,106 @@ export function AirForcePassPanel() {
 
       {/* Pass History Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+        <div className="px-6 py-4 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
             <h3 className="text-base font-extrabold text-slate-900">Pass History &amp; Dispatches</h3>
             <p className="text-xs text-slate-500 mt-0.5">
               Permanent record of all generated passes and official Air Force email timestamps.
             </p>
           </div>
-          <span className="text-xs font-bold text-slate-500 bg-slate-100 px-3 py-1 rounded-full">
-            {passes.length} Passes Issued
-          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void fetchPasses()}
+              disabled={loading}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-bold flex items-center gap-1.5 transition"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+              Refresh
+            </button>
+            <span className="text-xs font-bold text-slate-500 bg-slate-100 px-3 py-1.5 rounded-full whitespace-nowrap">
+              {filteredPasses.length === passes.length ? `${passes.length} Passes Issued` : `${filteredPasses.length} of ${passes.length} Matches`}
+            </span>
+          </div>
+        </div>
+
+        {/* Search & Filter Bar */}
+        <div className="px-6 py-3 bg-slate-50/70 border-b border-slate-100 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search by Ref (e.g. AF-20261231-8993), Lorry, Driver, NIC..."
+              className="w-full text-xs pl-9 pr-8 py-2 bg-white border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 font-medium text-slate-800 placeholder:text-slate-400"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 rounded-md"
+                title="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setStatusFilter("ALL")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                statusFilter === "ALL"
+                  ? "bg-slate-900 text-white shadow-sm"
+                  : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              All ({passes.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setStatusFilter("EMAILED")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                statusFilter === "EMAILED"
+                  ? "bg-emerald-600 text-white shadow-sm"
+                  : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              Emailed ({passes.filter((p) => p.status === "EMAILED").length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setStatusFilter("PDF_READY")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                statusFilter === "PDF_READY"
+                  ? "bg-blue-600 text-white shadow-sm"
+                  : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              PDF Ready ({passes.filter((p) => p.status !== "EMAILED").length})
+            </button>
+          </div>
         </div>
 
         {passes.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500">
             No passes issued yet. Generate your first Air Force permission pass above.
+          </div>
+        ) : filteredPasses.length === 0 ? (
+          <div className="p-8 text-center space-y-2">
+            <div className="text-xs font-semibold text-slate-600">No passes match &quot;{searchQuery}&quot;</div>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery("");
+                setStatusFilter("ALL");
+              }}
+              className="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold inline-block"
+            >
+              Reset Filters
+            </button>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -517,7 +626,7 @@ export function AirForcePassPanel() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-medium text-slate-800">
-                {passes.map((p) => (
+                {filteredPasses.map((p) => (
                   <tr key={p.id} className="hover:bg-slate-50/80 transition">
                     <td className="px-6 py-3.5 font-mono font-bold text-slate-900">
                       {p.pass_ref}
