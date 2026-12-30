@@ -54,6 +54,8 @@ export async function POST(request: Request) {
     }
 
     const remoteJid = key.remoteJid || data.remoteJid || data.sender || data.participant || "";
+    const altJid = key.remoteJidAlt || data.remoteJidAlt || key.participantAlt || data.participantAlt || "";
+
     if (!remoteJid) {
       return NextResponse.json({ ok: true, ignored: "no_remote_jid" });
     }
@@ -63,7 +65,16 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, ignored: "group_message" });
     }
 
-    const senderPhone = remoteJid.replace(/@.*$/, "").replace(/\D/g, "");
+    // Extract sender phone, preferring altJid if remoteJid is a WhatsApp LID (@lid)
+    let senderPhone = "";
+    if (altJid && !altJid.endsWith("@lid")) {
+      senderPhone = altJid.replace(/@.*$/, "").replace(/\D/g, "");
+    }
+    if (!senderPhone) {
+      senderPhone = remoteJid.replace(/@.*$/, "").replace(/\D/g, "");
+    }
+
+    const replyTarget = remoteJid.endsWith("@lid") ? remoteJid : senderPhone;
     const messageId = key.id || data.id || `wa-${Date.now()}`;
 
     // Extract text from all potential Evolution message formats
@@ -106,14 +117,14 @@ export async function POST(request: Request) {
           const couldNotHearMsg =
             `🎙️ *Could not clearly hear the voice message.*\n\n` +
             `Please record again in a quieter area or type your request (e.g. _Pass for Bandara 8993 tomorrow_ or _Invoice MAS Holdings 45000_).`;
-          await sendEvolutionWhatsApp({ to: senderPhone, message: couldNotHearMsg });
+          await sendEvolutionWhatsApp({ to: replyTarget, message: couldNotHearMsg });
           return NextResponse.json({ ok: true, handled: true, reason: "audio_transcription_failed" });
         }
       } else {
         const fetchFailedMsg =
           `🎙️ *Unable to download voice message from WhatsApp.*\n\n` +
           `Please check your internet connection or type your message.`;
-        await sendEvolutionWhatsApp({ to: senderPhone, message: fetchFailedMsg });
+        await sendEvolutionWhatsApp({ to: replyTarget, message: fetchFailedMsg });
         return NextResponse.json({ ok: true, handled: true, reason: "audio_download_failed" });
       }
     }

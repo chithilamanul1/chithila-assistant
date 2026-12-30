@@ -511,12 +511,40 @@ export async function setupEvolutionWebhook(
 }
 
 /**
+ * Resolves recipient address for Evolution API, handling Sri Lankan mobile numbers,
+ * international phone numbers, and WhatsApp Linked Device JIDs (@lid).
+ */
+export function resolveEvolutionNumber(to: string): string {
+  const clean = (to || "").trim();
+  if (!clean) return "";
+
+  // If already a full JID (contains @lid or @s.whatsapp.net)
+  if (clean.includes("@")) {
+    return clean;
+  }
+
+  // Canonical Sri Lankan mobile number (e.g. 0711770186 -> 94711770186 for Evolution)
+  const canonical = canonicalSriLankaNumber(clean);
+  if (canonical) {
+    return canonical.startsWith("0") ? `94${canonical.slice(1)}` : canonical;
+  }
+
+  const digits = clean.replace(/\D/g, "");
+  // If it is a WhatsApp Linked Device ID (LID) which is 12+ digits without country code 94
+  if (digits.length >= 12 && !digits.startsWith("94")) {
+    return `${digits}@lid`;
+  }
+
+  return digits;
+}
+
+/**
  * Sends a WhatsApp text message with high reliability across Evolution v1 and v2
  */
 export async function sendEvolutionWhatsApp(params: EvolutionSendTextParams): Promise<{ ok: boolean; error?: string; messageId?: string }> {
   const { apiUrl, apiKey, instance, enabled } = await getEvolutionConfig();
 
-  const targetNumber = canonicalSriLankaNumber(params.to) || params.to.replace(/\D/g, "");
+  const targetNumber = resolveEvolutionNumber(params.to);
   if (!targetNumber) {
     return { ok: false, error: "Invalid target number" };
   }
@@ -599,7 +627,7 @@ export interface EvolutionSendMediaParams {
 export async function sendEvolutionMedia(params: EvolutionSendMediaParams): Promise<{ ok: boolean; error?: string; messageId?: string }> {
   const { apiUrl, apiKey, instance, enabled } = await getEvolutionConfig();
 
-  const targetNumber = canonicalSriLankaNumber(params.to) || params.to.replace(/\D/g, "");
+  const targetNumber = resolveEvolutionNumber(params.to);
   if (!targetNumber) {
     return { ok: false, error: "Invalid target phone number" };
   }

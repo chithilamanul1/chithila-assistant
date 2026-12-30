@@ -195,7 +195,10 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     });
   }
 
-  const senderNumber = canonicalSriLankaNumber(msg.senderPhone) || msg.senderPhone.replace(/\D/g, "");
+  // Prefer msg.remoteJid if it is a WhatsApp Linked Device JID (@lid) so replies are delivered directly to the active chat
+  const senderNumber = msg.remoteJid.endsWith("@lid")
+    ? msg.remoteJid
+    : (canonicalSriLankaNumber(msg.senderPhone) || msg.senderPhone.replace(/\D/g, ""));
   const text = (msg.body || "").trim();
   if (!text) {
     return { handled: true, ignored: "empty_text" };
