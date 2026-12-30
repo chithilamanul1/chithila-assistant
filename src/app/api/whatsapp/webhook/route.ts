@@ -3,6 +3,25 @@ import { handleInboundWhatsAppMessage } from "@/lib/whatsappAssistant";
 import { downloadEvolutionMediaBase64, sendEvolutionWhatsApp } from "@/lib/evolution";
 import { transcribeSinhalaAudio } from "@/lib/audioTranscription";
 
+export async function GET() {
+  return NextResponse.json({
+    ok: true,
+    service: "Chithila AI WhatsApp Assistant Webhook",
+    status: "online",
+    evolution: {
+      url: "https://evo.chithilatransport.lk",
+      instance: "chithila-portal",
+    },
+    version: "2026.12.30-v2-voice-sinhala",
+    features: [
+      "Sinhala/Singlish Gemini Voice Note Transcription",
+      "Air Force Day Pass PDF Generation",
+      "Direct Invoice & PO Generator",
+      "Second Brain Sinhala Reminders & Expenses",
+    ],
+  });
+}
+
 export async function POST(request: Request) {
   try {
     const url = new URL(request.url);
