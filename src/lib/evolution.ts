@@ -66,12 +66,12 @@ export async function downloadEvolutionMediaBase64(messageData: any): Promise<{ 
   if (!messageData) return null;
 
   const msgObj = messageData.message || messageData;
-  const audioObj = msgObj.audioMessage || msgObj.pttMessage || msgObj.documentMessage || msgObj.videoMessage;
-  const mimeType = audioObj?.mimetype || msgObj.mimetype || "audio/ogg";
+  const mediaObj = msgObj.audioMessage || msgObj.pttMessage || msgObj.imageMessage || msgObj.documentMessage || msgObj.videoMessage;
+  const mimeType = mediaObj?.mimetype || msgObj.mimetype || (msgObj.imageMessage ? "image/jpeg" : "audio/ogg");
 
   // 1. Direct base64 if already in payload
-  if (audioObj?.base64 && typeof audioObj.base64 === "string") {
-    return { base64: audioObj.base64, mimeType };
+  if (mediaObj?.base64 && typeof mediaObj.base64 === "string") {
+    return { base64: mediaObj.base64, mimeType };
   }
   if (messageData.base64 && typeof messageData.base64 === "string") {
     return { base64: messageData.base64, mimeType };
@@ -107,7 +107,7 @@ export async function downloadEvolutionMediaBase64(messageData: any): Promise<{ 
   }
 
   // 3. Direct URL fetch if public mediaUrl provided
-  const directUrl = audioObj?.url || messageData.mediaUrl || messageData.url;
+  const directUrl = mediaObj?.url || messageData.mediaUrl || messageData.url;
   if (directUrl && typeof directUrl === "string" && directUrl.startsWith("http")) {
     try {
       const fetchRes = await fetch(directUrl, { signal: AbortSignal.timeout(15000) });

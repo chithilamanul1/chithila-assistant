@@ -204,6 +204,14 @@ export interface BrainDumpItem {
   isCritical?: boolean | null;
 }
 
+export interface TeamReminderParam {
+  targetName: string;
+  targetPhone?: string | null;
+  task: string;
+  dateStr?: string | null;
+  timeStr?: string | null;
+}
+
 export interface AssistantParsedAction {
   action:
     | "CREATE_PASS"
@@ -211,6 +219,7 @@ export interface AssistantParsedAction {
     | "INVOICE_PO"
     | "SEND_DOCUMENTS"
     | "REMINDER"
+    | "TEAM_REMINDERS"
     | "REMEMBER"
     | "RECALL"
     | "LIST_ADD"
@@ -241,6 +250,7 @@ export interface AssistantParsedAction {
     expenseAmount?: number | null;
     expenseCategory?: string | null;
     replyText?: string | null;
+    teamReminders?: TeamReminderParam[] | null;
   };
   items?: BrainDumpItem[];
   reason: string;
@@ -290,9 +300,19 @@ SPECIAL LOGISTICS & SECOND BRAIN RULES:
   Set "action": "BRIEFING_TODAY".
 
 - For "REMINDER":
-  Triggered when the user asks to be reminded or remember a future task.
+  Triggered when the user asks to be reminded or remember a future task for themselves.
   Examples: "thawa winadi 2 kin pass office ekata call karanna mathak karann", "heta ude 9ta Biyagama yanna reminder ekak danna", "remind me Friday to call Nimal".
   Extract reminderTitle (what to do) and reminderDateStr (when).
+
+- For "TEAM_REMINDERS":
+  Triggered when the user asks to remind other people, staff, or drivers of their tasks (Memorae feature: "Remind your team of their tasks, on your behalf").
+  Examples:
+  - "Sofía, the drawings on Monday at 10. Iván, the quote on Tuesday at 11:30. Marta, the delivery notes on Friday at 12."
+  - "Bandara, lorry eka check karanna heta ude 9ta. Sarath, Biyagama load eka ganna 11:30ta."
+  - "Remind Bandara tomorrow at 9 to check tyre pressure"
+  - "Sarath ta kiyanna heta ude 10ta pass office ekata call karanna"
+  Set "action": "TEAM_REMINDERS".
+  In params.teamReminders, extract each person's targetName, optional targetPhone, their task, and dateStr/timeStr.
 
 - For "CONVERSATIONAL_REPLY":
   Triggered for greetings, chatting, or casual remarks (e.g. "machan kohomada", "ada palliye practice yanna tiyenwa bn", "ela", "elakiri", "oyata puluwanda mata help karanna").
@@ -310,7 +330,7 @@ SPECIAL LOGISTICS & SECOND BRAIN RULES:
 
 Analyze the message and classify the intent into strict JSON with the following schema:
 {
-  "action": "CREATE_PASS" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "TASK_ADD" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "BRAIN_DUMP" | "EXPENSE_LOG" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
+  "action": "CREATE_PASS" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "TEAM_REMINDERS" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "TASK_ADD" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "BRAIN_DUMP" | "EXPENSE_LOG" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
   "confidence": number between 0 and 1,
   "params": {
     "driverName": string | null,
@@ -329,7 +349,16 @@ Analyze the message and classify the intent into strict JSON with the following 
     "taskTitle": string | null,
     "expenseAmount": number | null,
     "expenseCategory": string | null,
-    "replyText": string | null
+    "replyText": string | null,
+    "teamReminders": [
+      {
+        "targetName": string,
+        "targetPhone": string | null,
+        "task": string,
+        "dateStr": string | null,
+        "timeStr": string | null
+      }
+    ] | null
   },
   "items": [
     {

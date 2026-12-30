@@ -8,6 +8,7 @@ import {
   getUserOrCreateTaskBoard,
   listUserReminders,
   listUserTasks,
+  listUsers,
   searchMemories,
   updateReminderStatus,
 } from "./db";
@@ -328,13 +329,24 @@ export async function executeSecondBrainCommand(params: {
       : `Stored. You can ask me anytime! 🧠`;
   }
 
-  // 3. RECALL
+  // 3. RECALL (Memorae Natural Photographic Memory Answer)
   if (intent.intent === "RECALL" && intent.data) {
     const { query } = intent.data;
     const memories = await searchMemories(userIdOrPhone, query);
 
     if (!memories.length) {
-      return `I don't have anything stored for "${query}" yet. Tell me anytime (e.g. "Remember [fact]") and I'll keep it for you!`;
+      return `I don't have anything stored for "${query}" yet. Tell me anytime (e.g. "Remember [fact]") and I'll keep it for you! 🧠`;
+    }
+
+    // Try Memorae AI synthesis for a crisp, conversational answer (e.g. "€4,800. You told me on Tuesday.")
+    const aiAnswer = await synthesizeMemoraeRecallWithAI({
+      query,
+      memories: memories.map((m) => m.content_text),
+      userName,
+    });
+
+    if (aiAnswer) {
+      return aiAnswer;
     }
 
     if (memories.length === 1) {
@@ -550,6 +562,128 @@ export async function processBrainDump(params: {
 }
 
 /**
+ * Synthesizes a natural, concise, photographic memory answer from stored facts (Memorae style).
+ * e.g., "What price did I give Javier?" -> "€4,800. You told me on Tuesday."
+ */
+export async function synthesizeMemoraeRecallWithAI(params: {
+  query: string;
+  memories: string[];
+  userName: string;
+}): Promise<string | null> {
+  const apiKey = (
+    process.env.GEMINI_API_KEY ||
+    "AIzaSyByWPPi-4xYbdOMora8K3H_1XmzwPQ_vxM"
+  ).trim();
+
+  const prompt =
+    `You are the Memorae personal Second Brain AI for ${params.userName} in Sri Lanka.\n` +
+    `The user asked: "${params.query}".\n` +
+    `Here are the relevant stored memories from their second brain:\n` +
+    params.memories.map((m) => `- ${m}`).join("\n") +
+    `\nAnswer the user's question directly, accurately, and concisely (1-2 sentences, Memorae style).\n` +
+    `For example, if asked 'What price did I give Javier?', answer: '€4,800. You told me on Tuesday.'\n` +
+    `If asked in Sinhala/Singlish, answer warmly in matching Sinhala/Singlish.\n` +
+    `Do not say 'According to your notes' or 'Based on your memory'. Answer directly like a smart friend with a photographic memory!`;
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.2, maxOutputTokens: 150 },
+        }),
+        signal: AbortSignal.timeout(6000),
+      }
+    );
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Executes multi-person team reminders on behalf of the user (Memorae feature: "Reminders for others").
+ * e.g., "Sofía, the drawings on Monday at 10. Iván, the quote on Tuesday at 11:30. Marta, the delivery notes on Friday at 12."
+ * -> "Done. I'll remind each of them at their time, on your behalf."
+ */
+export async function executeTeamRemindersCommand(params: {
+  userIdOrPhone: string;
+  userName: string;
+  items: Array<{
+    targetName: string;
+    targetPhone?: string | null;
+    task: string;
+    dateStr?: string | null;
+    timeStr?: string | null;
+  }>;
+}): Promise<string> {
+  const { userIdOrPhone, userName, items } = params;
+  if (!items || items.length === 0) {
+    return "Done! But no team members or tasks were specified.";
+  }
+
+  // Fetch users to resolve phone numbers
+  const allUsers = await listUsers().catch(() => []);
+  const scheduled: string[] = [];
+
+  for (const item of items) {
+    const cleanTargetName = item.targetName.trim();
+    let phone = item.targetPhone?.replace(/\D/g, "") || "";
+
+    if (!phone) {
+      // Lookup in users (drivers, staff, admins)
+      const matched = allUsers.find((u) => {
+        const full = (u.full_name || "").toLowerCase();
+        const user = (u.username || "").toLowerCase();
+        const target = cleanTargetName.toLowerCase();
+        return full.includes(target) || user.includes(target) || target.includes(user);
+      });
+      if (matched?.phone) {
+        phone = matched.phone.replace(/\D/g, "");
+      }
+    }
+
+    // Default dad if mentioned
+    if (!phone && (cleanTargetName.toLowerCase().includes("dad") || cleanTargetName.toLowerCase().includes("thaththa"))) {
+      phone = "94775220563";
+    }
+
+    const rawTime = `${item.dateStr || "today"} ${item.timeStr || "09:00"}`.trim();
+    const { isoString, displayString } = parseReminderTimeAndDate(rawTime);
+
+    await createReminder({
+      creator_id: userIdOrPhone,
+      creator_name: userName,
+      target_user_id: null,
+      target_phone: phone || null,
+      title: item.task,
+      remind_at: isoString,
+      is_critical: false,
+      status: "PENDING",
+      escalated_to_sms: false,
+    });
+
+    scheduled.push(`• *${cleanTargetName}:* ${item.task} (${displayString})`);
+  }
+
+  if (items.length === 1) {
+    const parts = scheduled[0].split("(");
+    const when = parts[1] ? parts[1].replace(")", "") : "soon";
+    return `Done. I'll remind ${items[0].targetName} ${when} on your behalf. ⏰`;
+  }
+
+  return (
+    `Done. I'll remind each of them at their time, on your behalf. ⏰\n\n` +
+    scheduled.join("\n")
+  );
+}
+
+/**
  * Cron / background watchdog that checks for due reminders and delivers WhatsApp nudges.
  * If a critical reminder is not acknowledged within 30 minutes, it automatically escalates via SMS.
  */
@@ -564,17 +698,22 @@ export async function runReminderWatchdog(): Promise<{ processedCount: number; e
     const targetPhone = reminder.target_phone || reminder.creator_id;
     if (!targetPhone) continue;
 
-    // A. Initial notification
+    // A. Initial notification (Memorae: "From Laura: you hand in the drawings today.")
     if (reminder.status === "PENDING" && !reminder.snoozed_until) {
-      const msg =
-        `⏰ *REMINDER NUDGE*\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `📌 *Task:* ${reminder.title}\n` +
-        `👤 *From:* ${reminder.creator_name}\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `Reply:\n` +
-        `*1* — Acknowledge & Done\n` +
-        `*2* — Snooze 1 hour`;
+      const isForOther = Boolean(reminder.target_phone && reminder.target_phone !== reminder.creator_id);
+
+      const msg = isForOther
+        ? `⏰ *Reminder from ${reminder.creator_name}*\n\n` +
+          `📌 *Task:* ${reminder.title}\n\n` +
+          `_(Delivered by Chithila Assistant on behalf of ${reminder.creator_name})_`
+        : `⏰ *REMINDER NUDGE*\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `📌 *Task:* ${reminder.title}\n` +
+          `👤 *From:* ${reminder.creator_name}\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `Reply:\n` +
+          `*1* — Acknowledge & Done\n` +
+          `*2* — Snooze 1 hour`;
 
       await sendEvolutionWhatsApp({ to: targetPhone, message: msg });
       await updateReminderStatus(reminder.id, "NOTIFIED");

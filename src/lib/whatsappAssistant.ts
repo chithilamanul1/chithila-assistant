@@ -33,7 +33,7 @@ import {
 } from "./invoiceDefaults";
 import { generateChithilaInvoicePdf } from "./invoicePdf";
 import { dispatchPoDocuments } from "./poDispatch";
-import { parseSecondBrainIntent, executeSecondBrainCommand, processBrainDump } from "./secondBrain";
+import { parseSecondBrainIntent, executeSecondBrainCommand, processBrainDump, executeTeamRemindersCommand } from "./secondBrain";
 import { parseAssistantBrainIntentWithAI } from "./ai";
 import { generateSinhalaTTS } from "./tts";
 import type { AirforcePassRecord, InvoicePayload, PortalUser } from "./types";
@@ -1253,6 +1253,16 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       });
       await sendAssistantReply(brainReply);
       return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "TEAM_REMINDERS" && aiResult.params.teamReminders) {
+      const teamReply = await executeTeamRemindersCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        items: aiResult.params.teamReminders,
+      });
+      await sendAssistantReply(teamReply);
+      return { handled: true, replyText: teamReply };
     }
 
     if (aiResult.action === "REMEMBER") {

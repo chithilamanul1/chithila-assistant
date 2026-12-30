@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { handleInboundWhatsAppMessage } from "@/lib/whatsappAssistant";
 import { downloadEvolutionMediaBase64, sendEvolutionWhatsApp } from "@/lib/evolution";
 import { transcribeSinhalaAudio } from "@/lib/audioTranscription";
+import { processInboundWhatsAppPhoto } from "@/lib/visionAssistant";
 import { runReminderWatchdog } from "@/lib/secondBrain";
 
 export async function GET() {
@@ -130,6 +131,32 @@ export async function POST(request: Request) {
           `Please check your internet connection or type your message.`;
         await sendEvolutionWhatsApp({ to: replyTarget, message: fetchFailedMsg });
         return NextResponse.json({ ok: true, handled: true, reason: "audio_download_failed" });
+      }
+    }
+
+    // Check for Image / Photo (Memorae Vision: Notice -> Calendar, Receipt -> Task, Document -> Pass)
+    const isImage = Boolean(
+      messageObj.imageMessage ||
+      data.messageType === "imageMessage" ||
+      (messageObj.documentMessage?.mimetype || "").startsWith("image/")
+    );
+
+    if (isImage) {
+      console.log(`[PHOTO DETECTED] From ${senderPhone}, downloading image for Memorae Vision analysis...`);
+      const media = await downloadEvolutionMediaBase64(data);
+      if (media && media.base64) {
+        const photoReply = await processInboundWhatsAppPhoto({
+          userIdOrPhone: senderPhone,
+          userName: "Chithila Personnel",
+          base64Image: media.base64,
+          mimeType: media.mimeType,
+          caption: incomingText,
+        });
+
+        if (photoReply) {
+          await sendEvolutionWhatsApp({ to: replyTarget, message: photoReply });
+          return NextResponse.json({ ok: true, handled: true, type: "photo_processed", reply: photoReply });
+        }
       }
     }
 

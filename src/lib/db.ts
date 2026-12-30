@@ -4313,7 +4313,7 @@ export async function searchMemories(ownerId: string, query: string): Promise<Me
 
   const store = await readLocalStore();
   const matched = (store.memories || []).filter((m) => {
-    if (m.owner_id !== ownerId || m.is_archived) return false;
+    if ((m.owner_id !== ownerId && !m.is_shared && ownerId !== "all") || m.is_archived) return false;
     const text = `${m.content_text} ${m.summary || ""}`.toLowerCase();
     return terms.some((t) => text.includes(t));
   });

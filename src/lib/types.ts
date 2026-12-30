@@ -590,6 +590,7 @@ export interface MemoryRecord {
   extracted_metadata?: Record<string, any>;
   source_url?: string | null;
   media_path?: string | null;
+  is_shared?: boolean | null;
   is_archived: boolean;
   created_at: string;
   updated_at: string;
