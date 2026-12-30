@@ -23,7 +23,7 @@ import {
 import { generateAirForcePassPdf } from "./airforcePassPdf";
 import { sendAirforcePassEmail } from "./airforceEmail";
 import { readStoredFile, saveStoredFile } from "./storage";
-import { sendEvolutionMedia, sendEvolutionWhatsApp } from "./evolution";
+import { sendEvolutionMedia, sendEvolutionWhatsApp, sendEvolutionWhatsAppVoice } from "./evolution";
 import { canonicalSriLankaNumber } from "./notify";
 import { buildRefLookupBundles } from "./refMatcher";
 import {
@@ -35,6 +35,7 @@ import { generateChithilaInvoicePdf } from "./invoicePdf";
 import { dispatchPoDocuments } from "./poDispatch";
 import { parseSecondBrainIntent, executeSecondBrainCommand, processBrainDump } from "./secondBrain";
 import { parseAssistantBrainIntentWithAI } from "./ai";
+import { generateSinhalaTTS } from "./tts";
 import type { AirforcePassRecord, InvoicePayload, PortalUser } from "./types";
 
 export interface InboundWhatsAppMessage {
@@ -1063,6 +1064,23 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     return { handled: true, replyText: confirmPrompt };
   }
 
+  // Helper to send WhatsApp text and optional Sinhala TTS voice note (if user sent voice or requested audio)
+  const sendAssistantReply = async (messageText: string) => {
+    await sendEvolutionWhatsApp({ to: senderNumber, message: messageText });
+    if (msg.isVoiceNote || /\b(?:voice|audio|katha|sound)\b/i.test(text)) {
+      generateSinhalaTTS(messageText)
+        .then(async (audioBuf) => {
+          if (audioBuf) {
+            await sendEvolutionWhatsAppVoice({
+              to: senderNumber,
+              audioBuffer: audioBuf,
+            });
+          }
+        })
+        .catch((err) => console.warn("[Voice Reply Dispatch Error]", err));
+    }
+  };
+
   // 10. Check for Memorae Second Brain Intents (Reminders, Facts, Lists, Kanban Tasks, Today)
   const brainIntent = parseSecondBrainIntent(text);
   if (brainIntent.intent !== "UNKNOWN") {
@@ -1072,14 +1090,14 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       isDad,
       intent: brainIntent,
     });
-    await sendEvolutionWhatsApp({ to: senderNumber, message: brainReply });
+    await sendAssistantReply(brainReply);
     return { handled: true, replyText: brainReply };
   }
 
   // 11. General Transport Lookups & Existing Commands
   const transportReply = await processGeneralTransportQuery(text);
   if (transportReply) {
-    await sendEvolutionWhatsApp({ to: senderNumber, message: transportReply });
+    await sendAssistantReply(transportReply);
     return { handled: true, replyText: transportReply };
   }
 
@@ -1238,7 +1256,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
           },
         },
       });
-      await sendEvolutionWhatsApp({ to: senderNumber, message: brainReply });
+      await sendAssistantReply(brainReply);
       return { handled: true, replyText: brainReply };
     }
 
@@ -1252,7 +1270,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
           data: { fact: aiResult.params.fact || text },
         },
       });
-      await sendEvolutionWhatsApp({ to: senderNumber, message: brainReply });
+      await sendAssistantReply(brainReply);
       return { handled: true, replyText: brainReply };
     }
 
@@ -1266,7 +1284,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
           data: { query: aiResult.params.recallQuery || text },
         },
       });
-      await sendEvolutionWhatsApp({ to: senderNumber, message: brainReply });
+      await sendAssistantReply(brainReply);
       return { handled: true, replyText: brainReply };
     }
 
@@ -1280,7 +1298,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
           data: { item: aiResult.params.listItem || text },
         },
       });
-      await sendEvolutionWhatsApp({ to: senderNumber, message: brainReply });
+      await sendAssistantReply(brainReply);
       return { handled: true, replyText: brainReply };
     }
 
@@ -1291,7 +1309,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
         isDad,
         intent: { intent: "LIST_VIEW" },
       });
-      await sendEvolutionWhatsApp({ to: senderNumber, message: brainReply });
+      await sendAssistantReply(brainReply);
       return { handled: true, replyText: brainReply };
     }
 
@@ -1305,7 +1323,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
           data: { title: aiResult.params.taskTitle || text },
         },
       });
-      await sendEvolutionWhatsApp({ to: senderNumber, message: brainReply });
+      await sendAssistantReply(brainReply);
       return { handled: true, replyText: brainReply };
     }
 
@@ -1316,7 +1334,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
         isDad,
         intent: { intent: "TASK_VIEW_TODAY" },
       });
-      await sendEvolutionWhatsApp({ to: senderNumber, message: brainReply });
+      await sendAssistantReply(brainReply);
       return { handled: true, replyText: brainReply };
     }
 
@@ -1327,7 +1345,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
         isDad,
         items: aiResult.items,
       });
-      await sendEvolutionWhatsApp({ to: senderNumber, message: dumpReply });
+      await sendAssistantReply(dumpReply);
       return { handled: true, replyText: dumpReply };
     }
 
@@ -1343,31 +1361,31 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
         isDad,
         items: [expenseItem],
       });
-      await sendEvolutionWhatsApp({ to: senderNumber, message: dumpReply });
+      await sendAssistantReply(dumpReply);
       return { handled: true, replyText: dumpReply };
     }
 
     if (aiResult.action === "UNPAID_SUMMARY") {
       const unpaidReply = (await processGeneralTransportQuery("unpaid")) || "No unpaid invoices found.";
-      await sendEvolutionWhatsApp({ to: senderNumber, message: unpaidReply });
+      await sendAssistantReply(unpaidReply);
       return { handled: true, replyText: unpaidReply };
     }
 
     if (aiResult.action === "CONVERSATIONAL_REPLY" && aiResult.params.replyText) {
-      await sendEvolutionWhatsApp({ to: senderNumber, message: aiResult.params.replyText });
+      await sendAssistantReply(aiResult.params.replyText);
       return { handled: true, replyText: aiResult.params.replyText };
     }
   }
 
   // 13. Fallback for completely unrecognized AI states (if not conversational reply)
   if (aiResult && aiResult.action === "UNKNOWN" && aiResult.params.replyText) {
-    await sendEvolutionWhatsApp({ to: senderNumber, message: aiResult.params.replyText });
+    await sendAssistantReply(aiResult.params.replyText);
     return { handled: true, replyText: aiResult.params.replyText };
   }
 
   // 14. Friendly Sinhala/Singlish Conversational Assistant Fallback (Memorae Buddy Style)
   const friendlyReply = generateFriendlyAssistantResponse(text, user?.full_name || (isDad ? "Dad" : "User"));
-  await sendEvolutionWhatsApp({ to: senderNumber, message: friendlyReply });
+  await sendAssistantReply(friendlyReply);
   return { handled: true, replyText: friendlyReply };
 }
 
@@ -1394,8 +1412,21 @@ export function generateFriendlyAssistantResponse(text: string, senderName?: str
       `• *Memories:* _Remember Nimal gave 42,000 for BIA hire_\n` +
       `• *Recall:* _What price did we give Nimal?_\n` +
       `• *Lists:* _Add diesel receipt to my list_ | _list_\n` +
-      `• *Daily Briefing:* _today_ or _ada monawada thiyenne_\n\n` +
+      `• *Daily Briefing:* _today_ or _ada monawada thiyenne_\n` +
+      `• *Voice Notes:* Send any Sinhala voice note to hear voice replies!\n\n` +
       `Send any voice note or message anytime!`
+    );
+  }
+
+  // Live Call query
+  if (/^\/?(?:call|live\s*call|voice\s*call|call\s*me)\b/i.test(lower) || lower.includes("gemini live")) {
+    return (
+      `📞 *Gemini Live & WhatsApp Voice Options*\n\n` +
+      `1. 🎙️ *Voice Notes (Walkie-Talkie Mode):*\n` +
+      `ඔයාට ඕනෑම වෙලාවක WhatsApp Voice Note එකක් එවන්න පුළුවන්. මම ඒකට සවන් දීලා, තත්පර කිහිපයකින් සිංහල Voice Note (TTS) එකකින්ම කෙලින්ම උත්තර දෙන්නම්! (No typing needed!)\n\n` +
+      `2. ⚡ *Gemini Live Direct Call (WebRTC):*\n` +
+      `WhatsApp VoIP calls end-to-end encrypted නිසා WhatsApp ඇමතුම් සෘජුවම stream කරන්න බැහැ. ඒ වෙනුවට duplex real-time WebRTC Live Audio call එකක් හරහා real-time Gemini Live එක්ක කතා කරන්න පුළුවන්.\n\n` +
+      `දැනට පහසුවෙන්ම WhatsApp Voice Note එකක් එවන්න, මම සිංහලෙන්ම Voice එකකින් උත්තර දෙන්නම්! 😊`
     );
   }
 

@@ -770,6 +770,88 @@ export async function sendEvolutionMedia(params: EvolutionSendMediaParams): Prom
   return { ok: true, messageId: `sim-media-${Date.now()}` };
 }
 
+export interface EvolutionSendVoiceParams {
+  to: string;
+  audioBuffer: Buffer;
+  delay?: number;
+}
+
+/**
+ * Sends a native WhatsApp Voice Note (PTT) via Evolution API
+ */
+export async function sendEvolutionWhatsAppVoice(params: EvolutionSendVoiceParams): Promise<{ ok: boolean; error?: string; messageId?: string }> {
+  const { apiUrl, apiKey, instance, enabled } = await getEvolutionConfig();
+
+  let targetNumber = resolveEvolutionNumber(params.to);
+  if (targetNumber.includes("@")) {
+    targetNumber = targetNumber.replace(/@.*$/, "");
+  }
+  if (!targetNumber) {
+    return { ok: false, error: "Invalid target phone number" };
+  }
+
+  const base64Audio = params.audioBuffer.toString("base64");
+  const dataUri = `data:audio/mp3;base64,${base64Audio}`;
+
+  if (apiUrl && apiKey && enabled !== false) {
+    try {
+      // 1. Primary: sendWhatsAppAudio endpoint with ptt / encoding option
+      const res = await fetch(`${apiUrl}/message/sendWhatsAppAudio/${instance}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: apiKey,
+        },
+        body: JSON.stringify({
+          number: targetNumber,
+          audio: dataUri,
+          delay: params.delay || 1200,
+          encoding: true,
+        }),
+        signal: AbortSignal.timeout(25000),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && (data?.key?.id || data?.id || data?.status === "PENDING" || data?.status === "SUCCESS")) {
+        console.log(`[Evolution Voice] Sent voice note successfully to ${targetNumber}`);
+        return { ok: true, messageId: data?.key?.id || data?.id };
+      }
+
+      // 2. Fallback: sendMedia with mediatype audio and ptt flag
+      const res2 = await fetch(`${apiUrl}/message/sendMedia/${instance}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: apiKey,
+        },
+        body: JSON.stringify({
+          number: targetNumber,
+          mediatype: "audio",
+          mimetype: "audio/mp3",
+          media: base64Audio,
+          fileName: "voice-note.mp3",
+          ptt: true,
+          options: {
+            delay: 1200,
+            presence: "recording",
+          },
+        }),
+        signal: AbortSignal.timeout(25000),
+      });
+
+      const data2 = await res2.json().catch(() => ({}));
+      if (res2.ok) {
+        console.log(`[Evolution Voice] Sent voice note via sendMedia to ${targetNumber}`);
+        return { ok: true, messageId: data2?.key?.id || data2?.id };
+      }
+    } catch (err) {
+      console.warn("[Evolution Voice] Failed to dispatch voice note:", err);
+    }
+  }
+
+  return { ok: false, error: "Evolution API not reachable or disabled" };
+}
+
 /**
  * Parses user text message and returns instant assistant response
  */
