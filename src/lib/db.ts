@@ -364,10 +364,14 @@ export async function listUsers(role?: UserRole): Promise<PortalUser[]> {
 
   const pg = getPgPool();
   if (pg) {
-    const res = role
-      ? await pg.query("SELECT * FROM users WHERE role = $1 ORDER BY created_at DESC", [role])
-      : await pg.query("SELECT * FROM users ORDER BY created_at DESC");
-    return res.rows as PortalUser[];
+    try {
+      const res = role
+        ? await pg.query("SELECT * FROM users WHERE role = $1 ORDER BY created_at DESC", [role])
+        : await pg.query("SELECT * FROM users ORDER BY created_at DESC");
+      return res.rows as PortalUser[];
+    } catch (err) {
+      console.warn("[Postgres] listUsers query failed, falling back to local store:", err);
+    }
   }
 
   const supabase = getSupabaseAdmin();
@@ -1917,8 +1921,12 @@ export async function getCompanySettings(): Promise<CompanySettings> {
 
   const pg = getPgPool();
   if (pg) {
-    const res = await pg.query("SELECT * FROM company_settings WHERE id='default' LIMIT 1");
-    if (res.rows[0]) return { ...DEFAULT_SETTINGS, ...res.rows[0] } as CompanySettings;
+    try {
+      const res = await pg.query("SELECT * FROM company_settings WHERE id='default' LIMIT 1");
+      if (res.rows[0]) return { ...DEFAULT_SETTINGS, ...res.rows[0] } as CompanySettings;
+    } catch (err) {
+      console.warn("[Postgres] getCompanySettings query failed, falling back to local store:", err);
+    }
   }
 
   const supabase = getSupabaseAdmin();

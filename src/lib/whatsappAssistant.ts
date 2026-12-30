@@ -60,29 +60,39 @@ export async function isAllowlistedSender(phone: string): Promise<{ authorized: 
   const clean = canonicalSriLankaNumber(phone) || phone.replace(/\D/g, "");
   if (!clean) return { authorized: false };
 
-  // 1. Check user by phone in portal users
-  const user = await findUserByPhone(clean);
-  if (user && user.is_active) {
-    const isDad = user.role === "ADMIN" || clean.endsWith("775220563") || clean.endsWith("774139621");
-    return { authorized: true, user, isDad };
-  }
-
-  // 2. Check company settings phone numbers (Dad's numbers)
-  const settings = await getCompanySettings().catch(() => null);
-  const primaryPhones = `${settings?.phone_primary || ""} ${settings?.phone_secondary || ""}`;
-  const phoneDigits = primaryPhones.replace(/\D/g, "");
-  if (phoneDigits.includes(clean.slice(-9))) {
-    return { authorized: true, isDad: true };
-  }
-
-  // 3. Environment overrides
-  const envAdminsRaw = `${process.env.WHATSAPP_ADMIN_NUMBERS || ""} ${process.env.ADMIN_WHATSAPP_NUMBER || ""}`;
+  // 1. Environment overrides checked FIRST (fast, reliable, zero db dependency)
+  const envAdminsRaw = `${process.env.WHATSAPP_ADMIN_NUMBERS || ""} ${process.env.ADMIN_WHATSAPP_NUMBER || ""} ${process.env.ADMIN_WA_JIDS || ""}`;
   const envAdmins = envAdminsRaw.split(/[,; ]+/);
   for (const envNum of envAdmins) {
-    const cleanEnv = canonicalSriLankaNumber(envNum);
-    if (cleanEnv && cleanEnv === clean) {
+    const cleanNumOnly = envNum.replace(/@.*$/, "").replace(/\D/g, "");
+    const cleanEnv = canonicalSriLankaNumber(cleanNumOnly) || cleanNumOnly;
+    if (cleanEnv && (cleanEnv === clean || clean.endsWith(cleanEnv.slice(-9)))) {
       return { authorized: true, isDad: false }; // User's personal admin number
     }
+  }
+
+  // 2. Check user by phone in portal users (with error boundary)
+  try {
+    const user = await findUserByPhone(clean);
+    if (user && user.is_active) {
+      const isDad = user.role === "ADMIN" || clean.endsWith("775220563") || clean.endsWith("774139621");
+      return { authorized: true, user, isDad };
+    }
+  } catch (err) {
+    console.warn("[Allowlist] findUserByPhone note:", err instanceof Error ? err.message : err);
+  }
+
+  // 3. Check company settings phone numbers (Dad's numbers)
+  try {
+    const settings = await getCompanySettings().catch(() => null);
+    const primaryPhones = `${settings?.phone_primary || ""} ${settings?.phone_secondary || ""}`;
+    const phoneDigits = primaryPhones.replace(/\D/g, "");
+    if (phoneDigits.includes(clean.slice(-9))) {
+      return { authorized: true, isDad: true };
+    }
+  } catch (err) {
+    console.warn("[Allowlist] getCompanySettings note:", err instanceof Error ? err.message : err);
+  }
   }
 
   // If in demo or open mode
