@@ -352,7 +352,7 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
       `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS discord_notifications_enabled BOOLEAN DEFAULT TRUE`,
       `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS device_failure_alerts_enabled BOOLEAN DEFAULT TRUE`,
       `UPDATE company_settings SET next_transport_ref_seq = 19 WHERE next_transport_ref_seq < 19`,
-      `UPDATE company_settings SET evolution_enabled = TRUE, evolution_api_url = COALESCE(NULLIF(evolution_api_url, ''), 'https://evo.chithilatransport.lk'), evolution_api_key = COALESCE(NULLIF(evolution_api_key, ''), 'chithila_secret_key_2026'), evolution_instance_name = COALESCE(NULLIF(evolution_instance_name, ''), 'chithila-portal') WHERE evolution_enabled IS NOT TRUE OR evolution_api_url = '' OR evolution_api_url IS NULL`,
+      `UPDATE company_settings SET evolution_enabled = TRUE, evolution_instance_name = 'chithila-portal', evolution_api_url = COALESCE(NULLIF(evolution_api_url, ''), 'https://evo.chithilatransport.lk'), evolution_api_key = COALESCE(NULLIF(evolution_api_key, ''), 'chithila_secret_key_2026') WHERE evolution_enabled IS NOT TRUE OR evolution_instance_name = 'chithila' OR evolution_instance_name = '' OR evolution_instance_name IS NULL OR evolution_api_url = '' OR evolution_api_url IS NULL`,
 
       // PO requests columns
       `ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS invoice_number TEXT`,

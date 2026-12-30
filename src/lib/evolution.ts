@@ -31,13 +31,18 @@ export async function getEvolutionConfig(overrides?: Partial<EvolutionConfig>): 
     "chithila_secret_key_2026"
   ).trim();
 
-  const instance = (
+  let instance = (
     overrides?.instance ||
-    settings?.evolution_instance_name ||
     process.env.EVOLUTION_INSTANCE_NAME ||
     process.env.EVOLUTION_INSTANCE ||
+    (settings?.evolution_instance_name && settings.evolution_instance_name !== "chithila" ? settings.evolution_instance_name : "") ||
     "chithila-portal"
   ).trim();
+
+  // Normalize instance name: "chithila" was legacy default, the active live instance on evo.chithilatransport.lk is "chithila-portal"
+  if (instance === "chithila" || !instance) {
+    instance = "chithila-portal";
+  }
 
   // If explicitly disabled via override or env, respect it; otherwise enabled as long as apiUrl & apiKey are present
   let enabled = true;
@@ -604,7 +609,14 @@ export async function sendEvolutionWhatsApp(params: EvolutionSendTextParams): Pr
         return { ok: true, messageId: retryData?.key?.id || retryData?.id };
       }
 
-      console.warn("Evolution API sendText failed:", retryData?.message || data?.message);
+      const errMsg =
+        retryData?.response?.message ||
+        retryData?.message ||
+        data?.response?.message ||
+        data?.message ||
+        data?.error ||
+        JSON.stringify(retryData || data);
+      console.warn(`Evolution API sendText failed to ${targetNumber} via instance "${instance}":`, errMsg);
     } catch (err) {
       console.warn("Evolution API request error:", err);
     }
@@ -684,8 +696,14 @@ export async function sendEvolutionMedia(params: EvolutionSendMediaParams): Prom
         return { ok: true, messageId: data?.key?.id || data?.id };
       }
 
-      console.warn("Evolution API sendMedia error:", data?.message || res.statusText);
-      return { ok: false, error: data?.message || `Failed with status ${res.status}` };
+      const errMsg =
+        data?.response?.message ||
+        data?.message ||
+        data?.error ||
+        res.statusText ||
+        `HTTP ${res.status}`;
+      console.warn(`Evolution API sendMedia error to ${targetNumber} via instance "${instance}":`, errMsg);
+      return { ok: false, error: errMsg };
     } catch (err) {
       console.error("Evolution API sendMedia request exception:", err);
       return { ok: false, error: err instanceof Error ? err.message : "Media dispatch failed" };
