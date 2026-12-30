@@ -2,13 +2,15 @@ import { Pool } from "pg";
 
 let pool: Pool | null = null;
 let migrationPromise: Promise<void> | null = null;
+let isPgUnavailable = false;
 
 export function isPostgresConfigured(): boolean {
+  if (isPgUnavailable) return false;
   return Boolean(process.env.DATABASE_URL?.trim());
 }
 
 export function getPgPool(): Pool | null {
-  if (!isPostgresConfigured()) return null;
+  if (isPgUnavailable || !isPostgresConfigured()) return null;
   if (pool) return pool;
 
   try {
@@ -19,7 +21,11 @@ export function getPgPool(): Pool | null {
     });
 
     pool.on("error", (err) => {
-      console.warn("[Postgres Background Error]:", (err as Error)?.message || err);
+      const msg = (err as Error)?.message || String(err);
+      if (msg.includes("ENOTFOUND") || msg.includes("ECONNREFUSED")) {
+        isPgUnavailable = true;
+      }
+      console.warn("[Postgres Background Error]:", msg);
     });
 
     if (!migrationPromise) {
@@ -29,6 +35,7 @@ export function getPgPool(): Pool | null {
     }
   } catch (err) {
     console.warn("[Postgres Init Error]:", (err as Error)?.message || err);
+    isPgUnavailable = true;
     return null;
   }
 
@@ -40,6 +47,17 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
     return migrationPromise;
   }
   migrationPromise = (async () => {
+    // Test connectivity first so we don't spam errors when Postgres is not in Docker network
+    try {
+      await pgPool.query("SELECT 1");
+    } catch (testErr) {
+      isPgUnavailable = true;
+      console.log(
+        `[Postgres] Database server unreachable (${(testErr as Error)?.message || testErr}). Operating in resilient High-Speed Local JSON File Store mode.`
+      );
+      return;
+    }
+
     const statements = [
       // Company settings columns (critical for settings persistence)
       `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS whatsapp_notify_numbers TEXT NOT NULL DEFAULT '0775220563'`,
