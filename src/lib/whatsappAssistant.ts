@@ -1361,8 +1361,26 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
 
   // 13. Fallback for completely unrecognized AI states (if not conversational reply)
   if (aiResult && aiResult.action === "UNKNOWN" && aiResult.params.replyText) {
-      await sendEvolutionWhatsApp({ to: senderNumber, message: aiResult.params.replyText });
-      return { handled: true, replyText: aiResult.params.replyText };
+    await sendEvolutionWhatsApp({ to: senderNumber, message: aiResult.params.replyText });
+    return { handled: true, replyText: aiResult.params.replyText };
+  }
+
+  // 14. Friendly Sinhala/Singlish fallback instead of rigid command not recognized
+  const isSinhalaOrSinglish =
+    /[\u0D80-\u0DFF]/.test(text) ||
+    /kohomada|machan|mchn|bro|elakiri|hari|ow|na|monada|thiyenne|puluwanda|mata|oya|oyage|mokakda/i.test(text);
+
+  if (isSinhalaOrSinglish && !text.toLowerCase().startsWith("help")) {
+    const friendlyReply =
+      `👋 ආයුබෝවන්! මම ඔයාගේ Chithila Assistant.\n\n` +
+      `ඔයාට උදව්වක් ඕනෙද? මට මේ දේවල් පහසුවෙන්ම කරන්න පුළුවන්:\n\n` +
+      `🪖 *Passes:* _"Air force pass ekak hadanna bmk bandara 8993 today"_\n` +
+      `⏰ *Reminders:* _"හෙට උදේ 9ට Biyagama යන්න reminder එකක් දාන්න"_\n` +
+      `☀️ *Daily Briefing:* _"අද මොනවද තියෙන්නේ"_ හෝ _"today"_\n` +
+      `📝 *Notes:* _"Remember Nimal gave 42000"_\n\n` +
+      `ඕනෑම වෙලාවක Voice Note එකක් හෝ message එකක් දාන්න! 😊`;
+    await sendEvolutionWhatsApp({ to: senderNumber, message: friendlyReply });
+    return { handled: true, replyText: friendlyReply };
   }
 
   // If no AI response, send default menu

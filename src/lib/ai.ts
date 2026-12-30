@@ -262,9 +262,14 @@ export async function parseAssistantBrainIntentWithAI(params: {
   let chosenModel =
     params.model?.trim() ||
     process.env.OPENROUTER_MODEL?.trim() ||
-    "google/gemini-2.5-flash-pro";
+    "google/gemini-2.5-flash-lite";
 
-  if (chosenModel === "google/gemini-2.5-flash") {
+  if (
+    chosenModel.includes("2.5-flash-pro") ||
+    chosenModel === "google/gemini-2.5-flash" ||
+    chosenModel.includes("2.0-flash") ||
+    chosenModel.includes("2.0-flash-001")
+  ) {
     chosenModel = "google/gemini-2.5-flash-lite";
   }
 
@@ -277,7 +282,21 @@ IMPORTANT: You are a friendly, conversational assistant, acting like a close fri
 - Avoid rigid, robotic menus unless explicitly asked for "help".
 - If the user sends multiple things at once (e.g. rambling voice note), classify as "action": "BRAIN_DUMP" and populate the "items" array with all parsed elements.
 
-SPECIAL LOGISTICS RULES:
+SPECIAL LOGISTICS & SECOND BRAIN RULES:
+- For "BRIEFING_TODAY":
+  Triggered when the user asks what is scheduled today, what tasks or reminders they have, or asks for today's plan in English, Sinhala, or Singlish.
+  Examples: "today", "ada monawada thiyenne", "අද මොනවද තියෙන්නේ", "ada monada thiyenne", "ada schedule eka", "අද මොකද තියෙන්නේ", "what do I have today", "briefing", "schedule".
+  Set "action": "BRIEFING_TODAY".
+
+- For "REMINDER":
+  Triggered when the user asks to be reminded or remember a future task.
+  Examples: "thawa winadi 2 kin pass office ekata call karanna mathak karann", "heta ude 9ta Biyagama yanna reminder ekak danna", "remind me Friday to call Nimal".
+  Extract reminderTitle (what to do) and reminderDateStr (when).
+
+- For "CONVERSATIONAL_REPLY":
+  Triggered for greetings, chatting, or casual remarks (e.g. "machan kohomada", "ada palliye practice yanna tiyenwa bn", "ela", "elakiri", "oyata puluwanda mata help karanna").
+  Provide a warm, friendly, Sinhala/Singlish response as a close buddy (Memorae-style) in "replyText". NEVER return a robotic menu!
+
 - For "CREATE_PASS":
   Triggered when the user asks for a day pass, airforce pass, BIA pass, or security pass (e.g., "airforce pass ekak hadanna bmk bandara ,2090201088285v .0775220563 , today", "pass for Bandara", "pass ekak danna").
   Extract:

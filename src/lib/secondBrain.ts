@@ -247,7 +247,23 @@ export function parseSecondBrainIntent(text: string): IntentParseResult {
     };
   }
 
-  if (lower === "today" || lower === "what is on today" || lower === "briefing" || lower === "morning briefing" || lower === "ada schedule" || lower === "ada monawada") {
+  if (
+    lower === "today" ||
+    lower === "what is on today" ||
+    lower === "what's on today" ||
+    lower === "what do i have today" ||
+    lower === "briefing" ||
+    lower === "morning briefing" ||
+    lower.includes("ada schedule") ||
+    lower.includes("ada monawada") ||
+    lower.includes("ada monada") ||
+    lower.includes("ada thiyenne") ||
+    lower.includes("අද මොනවද") ||
+    lower.includes("අද මොකද") ||
+    lower.includes("අද මොනවාද") ||
+    lower.includes("අද තියෙන්නේ") ||
+    lower.includes("අද schedule")
+  ) {
     return {
       intent: "TASK_VIEW_TODAY",
     };
