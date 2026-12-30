@@ -23,6 +23,87 @@ export interface IntentParseResult {
 }
 
 /**
+ * Extracts date and exact time from English, Sinhala, and Singlish reminder requests.
+ */
+export function parseReminderTimeAndDate(text: string): { isoString: string; displayString: string } {
+  const lower = text.toLowerCase();
+  const now = new Date();
+
+  // 1. Minute offsets: "winadi 2 kin", "in 2 minutes", "winadi 5", "2 mins", "විනාඩි 2"
+  let mins = 0;
+  const minMatch = lower.match(/(?:winadi|min|minute|minutes|විනාඩි)\s*(\d+)|(\d+)\s*(?:winadi|min|minute|minutes|විනාඩි)/);
+  if (minMatch) {
+    mins = parseInt(minMatch[1] || minMatch[2], 10);
+  } else if (/(?:winadi\s*(?:dekak|deka|dekakin)|dekakin|විනාඩි\s*දෙක)/.test(lower)) {
+    mins = 2;
+  } else if (/(?:winadi\s*(?:thunak|thuna|thunakin)|thunakin|විනාඩි\s*තුන)/.test(lower)) {
+    mins = 3;
+  } else if (/(?:winadi\s*(?:pahak|paha|pahakin)|pahakin|විනාඩි\s*පහ)/.test(lower)) {
+    mins = 5;
+  } else if (/(?:winadi\s*(?:dahayak|dahaya|dahayakin)|dahayakin|විනාඩි\s*දහය)/.test(lower)) {
+    mins = 10;
+  } else if (/(?:winadi\s*(?:pahalawak|pahalawa|pahalawakin))/.test(lower)) {
+    mins = 15;
+  }
+
+  if (mins > 0) {
+    const targetTime = new Date(Date.now() + mins * 60 * 1000);
+    const timeStr = targetTime.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Colombo" });
+    return {
+      isoString: targetTime.toISOString(),
+      displayString: `in ${mins} minute${mins > 1 ? "s" : ""} (at ${timeStr})`,
+    };
+  }
+
+  // 2. Day extraction (today, tomorrow, heta, etc.)
+  const baseDateStr = parseRelativeDate(lower); // returns YYYY-MM-DD
+  const isTomorrow = lower.includes("tomorrow") || lower.includes("heta") || lower.includes("heto") || lower.includes("හෙට");
+  const isToday = lower.includes("today") || lower.includes("ada") || lower.includes("අද");
+
+  // 3. Time extraction
+  let hours = 9;
+  let minutes = 0;
+
+  const time24Match = lower.match(/\b([01]?\d|2[0-3])[:.]([0-5]\d)\b/);
+  const time12Match = lower.match(/\b(\d{1,2})(?:[:.]([0-5]\d))?\s*(am|pm)\b/);
+  const sinhalaTimeMatch =
+    lower.match(/(?:ude|උදේ|hawasa|හවස|dawal|දවල්|re|රෑ)\s*(\d{1,2})(?:[:.]([0-5]\d))?(?:ට|ta)?\b/) ||
+    lower.match(/\b(\d{1,2})(?:[:.]([0-5]\d))?(?:ට|ta)\b/);
+
+  if (time12Match) {
+    hours = parseInt(time12Match[1], 10);
+    minutes = time12Match[2] ? parseInt(time12Match[2], 10) : 0;
+    const meridian = time12Match[3].toLowerCase();
+    if (meridian === "pm" && hours < 12) hours += 12;
+    if (meridian === "am" && hours === 12) hours = 0;
+  } else if (time24Match) {
+    hours = parseInt(time24Match[1], 10);
+    minutes = parseInt(time24Match[2], 10);
+  } else if (sinhalaTimeMatch) {
+    hours = parseInt(sinhalaTimeMatch[1], 10);
+    minutes = sinhalaTimeMatch[2] ? parseInt(sinhalaTimeMatch[2], 10) : 0;
+    if ((lower.includes("hawasa") || lower.includes("හවස") || lower.includes("re") || lower.includes("රෑ") || lower.includes("pm")) && hours < 12) {
+      hours += 12;
+    }
+  }
+
+  // Calculate target UTC MS given Asia/Colombo (UTC+5:30)
+  const [y, m, d] = baseDateStr.split("-").map(Number);
+  const targetUtcMs = Date.UTC(y, m - 1, d, hours, minutes) - 5.5 * 3600 * 1000;
+  const targetDate = new Date(targetUtcMs);
+
+  const displayHours = hours.toString().padStart(2, "0");
+  const displayMins = minutes.toString().padStart(2, "0");
+  const dayLabel = isTomorrow ? "tomorrow" : isToday ? "today" : baseDateStr;
+  const displayString = `${dayLabel} at ${displayHours}:${displayMins}`;
+
+  return {
+    isoString: targetDate.toISOString(),
+    displayString,
+  };
+}
+
+/**
  * Parses user input for Memorae second-brain features (Reminders, Memories, Lists, Tasks)
  */
 export function parseSecondBrainIntent(text: string): IntentParseResult {
@@ -44,57 +125,44 @@ export function parseSecondBrainIntent(text: string): IntentParseResult {
     return { intent: "UNKNOWN" };
   }
 
-  // 1. Reminders: "remind me friday to renew domain", "thawa winadi 2 kin pass office ekata call karanna mathak karann"
+  // 1. Reminders: "remind me friday to renew domain", "thawa winadi 2 kin pass office ekata call karanna mathak karann", "හෙට උදේ 9ට Biyagama යන්න reminder එකක් දාන්න"
   if (
     lower.startsWith("remind ") ||
     lower.includes("remind me ") ||
     lower.includes("remind") ||
-    lower.includes("mathak")
+    lower.includes("mathak") ||
+    lower.includes("reminder") ||
+    lower.includes("මතක්")
   ) {
     const isCritical = lower.includes("critical") || lower.includes("urgent") || lower.includes("important");
     let target = "ME";
-    if (lower.includes("remind dad") || lower.includes("thaththata mathak")) target = "DAD";
-    if (lower.includes("remind driver") || lower.includes("remind sarath") || lower.includes("remind bandara")) target = "DRIVER";
+    let targetName = "";
 
-    // Check minute offsets first: e.g. "thawa winadi 2 kin", "in 2 minutes", "winadi dekakin", "winadi 5"
-    let dateStr = "";
-    let mins = 0;
-    const minMatch = lower.match(/(?:winadi|min|minute|minutes)\s*(\d+)|(\d+)\s*(?:winadi|min|minute|minutes)/);
-    if (minMatch) {
-      mins = parseInt(minMatch[1] || minMatch[2], 10);
-    } else if (/(?:winadi\s*(?:dekak|deka|dekakin)|dekakin)/.test(lower)) {
-      mins = 2;
-    } else if (/(?:winadi\s*(?:thunak|thuna|thunakin)|thunakin)/.test(lower)) {
-      mins = 3;
-    } else if (/(?:winadi\s*(?:pahak|paha|pahakin)|pahakin)/.test(lower)) {
-      mins = 5;
-    } else if (/(?:winadi\s*(?:dahayak|dahaya|dahayakin)|dahayakin)/.test(lower)) {
-      mins = 10;
-    } else if (/(?:winadi\s*(?:pahalawak|pahalawa|pahalawakin))/.test(lower)) {
-      mins = 15;
-    } else if (/(?:winadi\s*(?:wissak|wissa|wissakin))/.test(lower)) {
-      mins = 20;
-    } else if (/(?:winadi\s*(?:thihak|thiha|thihakin))/.test(lower)) {
-      mins = 30;
+    if (lower.includes("remind dad") || lower.includes("thaththata")) {
+      target = "DAD";
+      targetName = "Dad";
+    } else {
+      const otherMatch = clean.match(/(?:remind|mathak\s*karanna|mathak\s*kranna|mathak)\s+([a-zA-Z\u0D80-\u0DFF]+)/i);
+      if (otherMatch) {
+        const candidate = otherMatch[1].trim();
+        const candLower = candidate.toLowerCase();
+        if (!["me", "mata", "mama", "today", "tomorrow", "friday", "monday", "in", "thawa", "ada", "heta"].includes(candLower)) {
+          target = candidate;
+          targetName = candidate.replace(/(?:ta|ට)$/, "");
+        }
+      }
     }
 
-    if (mins > 0) {
-      const targetTime = new Date(Date.now() + mins * 60 * 1000);
-      dateStr = targetTime.toISOString();
-    }
-
-    if (!dateStr) {
-      dateStr = parseRelativeDate(lower);
-    }
+    const { isoString, displayString } = parseReminderTimeAndDate(clean);
 
     // Extract reminder title cleanly
     let title = clean
-      .replace(/^(?:thawa\s+)?(?:winadi\s*\d+\s*(?:kin)?|\d+\s*minutes?\s*(?:in)?)\s*/i, "")
-      .replace(/^(?:remind\s+(?:me|dad|driver|sarath|bandara)?\s*(?:to|about|that)?\s*)/i, "")
-      .replace(/(?:mathak\s*karann[a]?|mathak\s*krann[a]?)$/i, "")
+      .replace(/^(?:thawa\s+)?(?:winadi\s*\d+\s*(?:kin)?|\d+\s*minutes?\s*(?:in)?|විනාඩි\s*\d+\s*කින්?)\s*/i, "")
+      .replace(/^(?:remind\s+(?:me|dad|driver|sarath|bandara|[a-zA-Z]+)?\s*(?:to|about|that)?\s*)/i, "")
+      .replace(/(?:mathak\s*karann[a]?|mathak\s*krann[a]?|mathak\s*karapan|mathak\s*krpn|reminder\s*ekak\s*danna|මතක්\s*කරන්න)$/i, "")
       .trim();
 
-    title = title.replace(/\b(?:tomorrow|today|friday|monday|tuesday|wednesday|thursday|saturday|sunday|at\s+\d+(?:am|pm)?)\b/gi, "").trim();
+    title = title.replace(/\b(?:tomorrow|today|friday|monday|tuesday|wednesday|thursday|saturday|sunday|at\s+\d+(?:am|pm)?|heta|heto|ada|ude|hawasa|re)\b/gi, "").trim();
     if (!title) title = clean;
 
     return {
@@ -102,24 +170,49 @@ export function parseSecondBrainIntent(text: string): IntentParseResult {
       data: {
         title,
         target,
-        dateStr,
+        targetName,
+        dateStr: isoString,
+        displayTime: displayString,
         isCritical,
       },
     };
   }
 
-  // 2. Remember Fact: "remember we gave Nimal LKR 42,000 for BIA hire", "remember domain expires in Jan"
-  if (lower.startsWith("remember ") || lower.startsWith("note ") || lower.startsWith("save note ")) {
-    const fact = clean.replace(/^(?:remember|note|save\s+note)\s+/i, "").trim();
+  // 2. Remember Fact: "remember we gave Nimal LKR 42,000 for BIA hire", "remember domain expires in Jan", "mathaka thiyaganna ...", "මතක තියාගන්න ..."
+  if (
+    lower.startsWith("remember ") ||
+    lower.startsWith("note ") ||
+    lower.startsWith("save note ") ||
+    lower.includes("mathaka thiyaganna") ||
+    lower.includes("note karaganna") ||
+    lower.includes("මතක තියාගන්න") ||
+    lower.includes("නෝට් කරගන්න")
+  ) {
+    const fact = clean
+      .replace(/^(?:remember|note|save\s+note|mathaka\s*thiyaganna|note\s*karaganna|මතක\s*තියාගන්න|නෝට්\s*කරගන්න)\s*/i, "")
+      .trim();
     return {
       intent: "REMEMBER",
-      data: { fact },
+      data: { fact: fact || clean },
     };
   }
 
-  // 3. Recall Fact: "what price did we give Nimal?", "recall domain", "recall Nimal"
-  if (lower.startsWith("recall ") || lower.startsWith("what is ") || lower.startsWith("what did ") || lower.startsWith("what price ") || lower.includes("price did we give")) {
-    const query = clean.replace(/^(?:recall|what\s+is|what\s+did|what\s+price)\s+/i, "").replace(/\?+$/, "").trim();
+  // 3. Recall Fact: "what price did we give Nimal?", "recall domain", "recall Nimal", "mathakada", "mokakda"
+  if (
+    lower.startsWith("recall ") ||
+    lower.startsWith("what is ") ||
+    lower.startsWith("what did ") ||
+    lower.startsWith("what price ") ||
+    lower.includes("price did we give") ||
+    lower.startsWith("mathakada") ||
+    lower.startsWith("mokakda") ||
+    lower.startsWith("මතකද") ||
+    lower.startsWith("මොකක්ද")
+  ) {
+    const query = clean
+      .replace(/^(?:recall|what\s+is|what\s+did|what\s+price|mathakada|mokakda|මතකද|මොකක්ද)\s*/i, "")
+      .replace(/\?+$/, "")
+      .trim();
     return {
       intent: "RECALL",
       data: { query: query || clean },
@@ -127,22 +220,26 @@ export function parseSecondBrainIntent(text: string): IntentParseResult {
   }
 
   // 4. Dynamic Lists: "add diesel receipt to my list", "add fuel to list", "view list", "shopping list"
-  if (lower.startsWith("add ") && lower.includes("to my list") || lower.includes("to list")) {
-    const item = clean.replace(/^add\s+/i, "").replace(/\s+to\s+(?:my\s+)?list.*$/i, "").trim();
+  if ((lower.startsWith("add ") && lower.includes("to my list")) || lower.includes("to list") || lower.includes("list ekata danna")) {
+    const item = clean
+      .replace(/^add\s+/i, "")
+      .replace(/\s+to\s+(?:my\s+)?list.*$/i, "")
+      .replace(/\s+list\s+ekata.*$/i, "")
+      .trim();
     return {
       intent: "LIST_ADD",
       data: { item },
     };
   }
 
-  if (lower === "list" || lower === "my list" || lower === "view list" || lower === "to-do list") {
+  if (lower === "list" || lower === "my list" || lower === "view list" || lower === "to-do list" || lower === "list eka") {
     return {
       intent: "LIST_VIEW",
     };
   }
 
   // 5. Kanban Tasks: "add task: inspect lorry 8993 brakes", "task: renew permit", "today"
-  if (lower.startsWith("add task") || lower.startsWith("task:") || lower.startsWith("task ")) {
+  if (lower.startsWith("add task") || lower.startsWith("task:") || lower.startsWith("task ") || lower.includes("task ekak")) {
     const taskTitle = clean.replace(/^(?:add\s+)?task[:\s]+/i, "").trim();
     return {
       intent: "TASK_ADD",
@@ -150,7 +247,7 @@ export function parseSecondBrainIntent(text: string): IntentParseResult {
     };
   }
 
-  if (lower === "today" || lower === "what is on today" || lower === "briefing" || lower === "morning briefing") {
+  if (lower === "today" || lower === "what is on today" || lower === "briefing" || lower === "morning briefing" || lower === "ada schedule" || lower === "ada monawada") {
     return {
       intent: "TASK_VIEW_TODAY",
     };
@@ -160,7 +257,7 @@ export function parseSecondBrainIntent(text: string): IntentParseResult {
 }
 
 /**
- * Handles second-brain commands and returns the formatted response
+ * Handles second-brain commands and returns friendly, concise Memorae-style responses
  */
 export async function executeSecondBrainCommand(params: {
   userIdOrPhone: string;
@@ -172,19 +269,7 @@ export async function executeSecondBrainCommand(params: {
 
   // 1. REMINDER
   if (intent.intent === "REMINDER" && intent.data) {
-    const { title, target, dateStr, isCritical } = intent.data;
-    let remindAt: string;
-    let displayTime: string;
-
-    if (dateStr.includes("T") && !isNaN(Date.parse(dateStr))) {
-      const parsed = new Date(dateStr);
-      remindAt = parsed.toISOString();
-      const timeStr = parsed.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Colombo" });
-      displayTime = `${timeStr} (Today)`;
-    } else {
-      remindAt = new Date(`${dateStr}T09:00:00.000Z`).toISOString();
-      displayTime = `${dateStr} at 09:00 AM`;
-    }
+    const { title, target, targetName, dateStr, displayTime, isCritical } = intent.data;
 
     const reminder = await createReminder({
       creator_id: userIdOrPhone,
@@ -192,40 +277,39 @@ export async function executeSecondBrainCommand(params: {
       target_user_id: target === "ME" ? userIdOrPhone : null,
       target_phone: target === "ME" ? userIdOrPhone : null,
       title,
-      remind_at: remindAt,
+      remind_at: dateStr,
       is_critical: isCritical,
       status: "PENDING",
       escalated_to_sms: false,
     });
 
-    const critBadge = isCritical ? "🚨 *CRITICAL ALERT (SMS Fallback Enabled)*\n" : "";
-    return (
-      `⏰ *Reminder Scheduled!*\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `${critBadge}` +
-      `📌 *Task:* ${reminder.title}\n` +
-      `📅 *Scheduled for:* ${displayTime}\n` +
-      `👤 *Target:* ${target === "ME" ? "You" : target}\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `වේලාව පැමිණි විට ඔබට WhatsApp මඟින් දැනුම් දෙනු ලැබේ.`
-    );
+    const isSinhala = /[\u0D80-\u0DFF]/.test(title) || /mathak|karanna|danna|heta|ada/i.test(title);
+
+    if (target !== "ME" && targetName) {
+      return `Done. I'll remind ${targetName} ${displayTime} on your behalf. ⏰`;
+    }
+
+    if (isSinhala) {
+      return `Done! මම ඔයාට ${displayTime} මතක් කරන්නම්. ⏰\n📌 *${reminder.title}*`;
+    }
+
+    return `Done. I'll remind you ${displayTime}. ⏰`;
   }
 
   // 2. REMEMBER
   if (intent.intent === "REMEMBER" && intent.data) {
     const { fact } = intent.data;
-    const memory = await createMemory({
+    await createMemory({
       owner_id: userIdOrPhone,
       source_type: "TEXT",
       content_text: fact,
       is_archived: false,
     });
 
-    return (
-      `🧠 *Fact Saved to Memory!*\n\n` +
-      `_"${memory.content_text}"_\n\n` +
-      `You can recall this anytime by asking _"What did we give Nimal?"_ or _"Recall [keyword]"_.`
-    );
+    const isSinhala = /[\u0D80-\u0DFF]/.test(fact) || /mathaka|thiyaganna|karanna/i.test(fact);
+    return isSinhala
+      ? `Done. මම ඒක මතක තියාගත්තා! ඕනෙම වෙලාවක අහන්න. 🧠`
+      : `Stored. You can ask me anytime! 🧠`;
   }
 
   // 3. RECALL
@@ -234,18 +318,17 @@ export async function executeSecondBrainCommand(params: {
     const memories = await searchMemories(userIdOrPhone, query);
 
     if (!memories.length) {
-      return (
-        `🔍 *No Memories Found for: "${query}"*\n\n` +
-        `Send _"Remember [fact]"_ to store facts, prices, quotes, and notes.`
-      );
+      return `I don't have anything stored for "${query}" yet. Tell me anytime (e.g. "Remember [fact]") and I'll keep it for you!`;
     }
 
-    const items = memories.slice(0, 5).map((m, idx) => `• ${m.content_text} _(${new Date(m.created_at).toLocaleDateString()})_`).join("\n");
-    return (
-      `🧠 *Recalled Facts for "${query}":*\n\n` +
-      `${items}\n\n` +
-      `Found ${memories.length} relevant record(s).`
-    );
+    if (memories.length === 1) {
+      const m = memories[0];
+      const dateStr = new Date(m.created_at).toLocaleDateString("en-GB", { weekday: "long" });
+      return `${m.content_text}\n_(Saved on ${dateStr})_`;
+    }
+
+    const items = memories.slice(0, 5).map((m) => `• ${m.content_text}`).join("\n");
+    return `Here is what I remember for "${query}":\n\n${items}`;
   }
 
   // 4. LIST ADD

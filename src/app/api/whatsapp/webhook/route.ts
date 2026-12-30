@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { handleInboundWhatsAppMessage } from "@/lib/whatsappAssistant";
 import { downloadEvolutionMediaBase64, sendEvolutionWhatsApp } from "@/lib/evolution";
 import { transcribeSinhalaAudio } from "@/lib/audioTranscription";
+import { runReminderWatchdog } from "@/lib/secondBrain";
 
 export async function GET() {
   return NextResponse.json({
@@ -24,6 +25,9 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    // Check and trigger due reminders in background
+    runReminderWatchdog().catch((err) => console.warn("[Watchdog Background Note]", err));
+
     const url = new URL(request.url);
     const tokenHeader = request.headers.get("x-evolution-token") || request.headers.get("apikey");
     const tokenQuery = url.searchParams.get("token");

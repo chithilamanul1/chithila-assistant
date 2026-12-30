@@ -163,6 +163,122 @@ export function parseRelativeDate(input: string): string {
   return def.toISOString().slice(0, 10);
 }
 
+async function handleImmediatePassGeneration(params: {
+  senderNumber: string;
+  user?: PortalUser | null;
+  isDad?: boolean;
+  driverName: string;
+  driverIdCard: string;
+  vehicleNumber: string;
+  driverPhone: string;
+  visitDate: string;
+  rawText: string;
+}): Promise<AssistantProcessResult> {
+  const { senderNumber, user, isDad, driverName, driverIdCard, vehicleNumber, driverPhone, visitDate, rawText } = params;
+
+  const shortDigits = vehicleNumber.replace(/[^a-zA-Z0-9]/g, "").slice(-4) || "0000";
+  const dateCompact = visitDate.replace(/-/g, "");
+  const passRef = `AF-${dateCompact}-${shortDigits}`;
+
+  // 1. Generate PDF Buffer
+  const { buffer: pdfBuffer, fileName } = await generateAirForcePassPdf({
+    passRef,
+    driverName,
+    driverIdCard,
+    vehicleNumber,
+    driverPhone,
+    visitDate,
+  });
+
+  // 2. Save PDF file
+  const { storagePath } = await saveStoredFile({
+    folder: "passes",
+    poNumber: vehicleNumber,
+    fileName,
+    contentType: "application/pdf",
+    buffer: pdfBuffer,
+  });
+
+  // 3. Create Air Force Pass record
+  const pass = await createAirforcePass({
+    pass_ref: passRef,
+    driver_name: driverName,
+    driver_id_card: driverIdCard,
+    driver_phone: driverPhone,
+    vehicle_number: vehicleNumber,
+    visit_date: visitDate,
+    pdf_path: storagePath,
+    pdf_filename: fileName,
+    email_to: "passofficebia@gmail.com",
+    email_subject: "Day pass Approvel",
+    created_by: user?.full_name || (isDad ? "Dad (WhatsApp)" : "WhatsApp Assistant"),
+    status: "PDF_READY",
+  });
+
+  // 4. Audit Log
+  await logAudit({
+    actor_id: user?.id || senderNumber,
+    actor_name: user?.full_name || (isDad ? "Dad (WhatsApp)" : "WhatsApp"),
+    action: "CREATE_PASS",
+    target_type: "AIRFORCE_PASS",
+    target_id: pass.id,
+    metadata: { passRef: pass.pass_ref, vehicle: vehicleNumber, driver: driverName, date: visitDate },
+    channel: "WHATSAPP",
+  });
+
+  // 5. Send PDF Document directly to WhatsApp
+  const mediaRes = await sendEvolutionMedia({
+    to: senderNumber,
+    mediaBuffer: pdfBuffer,
+    fileName,
+    caption: `🪖 Official Air Force BIA Pass Letter — Ref: ${pass.pass_ref}`,
+    mimeType: "application/pdf",
+  });
+
+  // 6. Set pending action for emailing the pass if user replies 1
+  await createPendingAction({
+    phone: senderNumber,
+    userId: user?.id,
+    actionType: "EMAIL_PASS",
+    payload: {
+      passId: pass.id,
+      passRef: pass.pass_ref,
+      vehicleNumber,
+      driverName,
+      recipient: "passofficebia@gmail.com",
+    },
+    step: "CONFIRM_EMAIL",
+    expiresInMinutes: 30,
+  });
+
+  const isSinhala = rawText.toLowerCase().includes("ekak") || rawText.toLowerCase().includes("hadanna") || /[\u0D80-\u0DFF]/.test(rawText);
+
+  const followUpMsg = isSinhala
+    ? `✅ *Air Force BIA Pass PDF එක WhatsApp එකට එව්වා!*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `📄 *Ref:* ${pass.pass_ref}\n` +
+      `👤 *රියදුරු:* ${driverName} (${driverIdCard})\n` +
+      `🚛 *ලොරිය:* ${vehicleNumber}\n` +
+      `📅 *දිනය:* ${visitDate}\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `මේ pass එක කෙලින්ම Air Force BIA (*passofficebia@gmail.com*) එකට email කරන්නද?\n\n` +
+      `*1* — ඔව්, Email කරන්න\n` +
+      `*3* — එපා, Skip කරන්න`
+    : `✅ *Air Force BIA Pass PDF created and sent above!*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `📄 *Ref:* ${pass.pass_ref}\n` +
+      `👤 *Driver:* ${driverName} (${driverIdCard})\n` +
+      `🚛 *Vehicle:* ${vehicleNumber}\n` +
+      `📅 *Visit Date:* ${visitDate}\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `Would you like me to email this pass directly to Air Force BIA (*passofficebia@gmail.com*)?\n\n` +
+      `*1* — Yes, Email to Air Force BIA\n` +
+      `*3* — No, Skip email`;
+
+  await sendEvolutionWhatsApp({ to: senderNumber, message: followUpMsg });
+  return { handled: true, replyText: followUpMsg, sentMedia: mediaRes.ok };
+}
+
 /**
  * Main entry point for processing inbound WhatsApp messages
  */
@@ -611,38 +727,17 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     const finalNic = (nicFieldMatch ? nicFieldMatch[1].trim() : driverIdCard) || "870920326V";
     const finalDriverPhone = (phoneFieldMatch ? phoneFieldMatch[1].replace(/[\s\-]/g, "") : driverPhone) || senderNumber;
 
-    // Create pending action
-    await createPendingAction({
-      phone: senderNumber,
-      userId: user?.id,
-      actionType: "CREATE_PASS",
-      payload: {
-        driverName: finalDriverName,
-        driverIdCard: finalNic,
-        vehicleNumber: vehicleNo,
-        driverPhone: finalDriverPhone,
-        visitDate,
-      },
-      step: "CONFIRM",
-      expiresInMinutes: 15,
+    return handleImmediatePassGeneration({
+      senderNumber,
+      user,
+      isDad,
+      driverName: finalDriverName,
+      driverIdCard: finalNic,
+      vehicleNumber: vehicleNo,
+      driverPhone: finalDriverPhone,
+      visitDate,
+      rawText: text,
     });
-
-    const confirmationPrompt =
-      `🪖 *Air Force BIA Pass Request*\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `👤 *Driver:* ${finalDriverName}\n` +
-      `🆔 *NIC:* ${finalNic}\n` +
-      `📱 *Phone:* ${finalDriverPhone}\n` +
-      `🚛 *Vehicle:* ${vehicleNo}\n` +
-      `📅 *Visit Date:* ${visitDate}\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `Reply with a number:\n` +
-      `*1* — Confirm & Generate Pass PDF\n` +
-      `*2* — Edit details\n` +
-      `*3* — Cancel`;
-
-    await sendEvolutionWhatsApp({ to: senderNumber, message: confirmationPrompt });
-    return { handled: true, replyText: confirmationPrompt };
   }
 
   // 7. Check for PO Creation Intent (e.g. "add po 4521 for Hayleys", "new po 4521")
@@ -973,37 +1068,17 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       const visitDate = parseRelativeDate(p.visitDate || "tomorrow");
 
       if (vehicleNo && driverName) {
-        await createPendingAction({
-          phone: senderNumber,
-          userId: user?.id,
-          actionType: "CREATE_PASS",
-          payload: {
-            driverName,
-            driverIdCard: driverNic,
-            vehicleNumber: vehicleNo.toUpperCase(),
-            driverPhone,
-            visitDate,
-          },
-          step: "CONFIRM",
-          expiresInMinutes: 15,
+        return handleImmediatePassGeneration({
+          senderNumber,
+          user,
+          isDad,
+          driverName,
+          driverIdCard: driverNic,
+          vehicleNumber: vehicleNo.toUpperCase(),
+          driverPhone,
+          visitDate,
+          rawText: text,
         });
-
-        const confirmationPrompt =
-          `🪖 *Air Force BIA Pass Request (AI Brain)*\n` +
-          `━━━━━━━━━━━━━━━━━━━━\n` +
-          `👤 *Driver:* ${driverName}\n` +
-          `🆔 *NIC:* ${driverNic}\n` +
-          `📱 *Phone:* ${driverPhone}\n` +
-          `🚛 *Vehicle:* ${vehicleNo.toUpperCase()}\n` +
-          `📅 *Visit Date:* ${visitDate}\n` +
-          `━━━━━━━━━━━━━━━━━━━━\n` +
-          `Reply with a number:\n` +
-          `*1* — Confirm & Generate Pass PDF\n` +
-          `*2* — Edit details\n` +
-          `*3* — Cancel`;
-
-        await sendEvolutionWhatsApp({ to: senderNumber, message: confirmationPrompt });
-        return { handled: true, replyText: confirmationPrompt };
       }
     }
 
