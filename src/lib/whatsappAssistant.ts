@@ -1077,10 +1077,10 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
   }
 
   // 11. General Transport Lookups & Existing Commands
-  const reply = await processGeneralTransportQuery(text);
-  if (!reply.startsWith("❓ Command not recognized")) {
-    await sendEvolutionWhatsApp({ to: senderNumber, message: reply });
-    return { handled: true, replyText: reply };
+  const transportReply = await processGeneralTransportQuery(text);
+  if (transportReply) {
+    await sendEvolutionWhatsApp({ to: senderNumber, message: transportReply });
+    return { handled: true, replyText: transportReply };
   }
 
   // 12. Intelligent OpenRouter AI Brain Fallback (Sinhala/Singlish, Voice Transcripts, Casual Queries)
@@ -1348,7 +1348,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     }
 
     if (aiResult.action === "UNPAID_SUMMARY") {
-      const unpaidReply = await processGeneralTransportQuery("unpaid");
+      const unpaidReply = (await processGeneralTransportQuery("unpaid")) || "No unpaid invoices found.";
       await sendEvolutionWhatsApp({ to: senderNumber, message: unpaidReply });
       return { handled: true, replyText: unpaidReply };
     }
@@ -1365,37 +1365,81 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     return { handled: true, replyText: aiResult.params.replyText };
   }
 
-  // 14. Friendly Sinhala/Singlish fallback instead of rigid command not recognized
-  const isSinhalaOrSinglish =
-    /[\u0D80-\u0DFF]/.test(text) ||
-    /kohomada|machan|mchn|bro|elakiri|hari|ow|na|monada|thiyenne|puluwanda|mata|oya|oyage|mokakda/i.test(text);
+  // 14. Friendly Sinhala/Singlish Conversational Assistant Fallback (Memorae Buddy Style)
+  const friendlyReply = generateFriendlyAssistantResponse(text, user?.full_name || (isDad ? "Dad" : "User"));
+  await sendEvolutionWhatsApp({ to: senderNumber, message: friendlyReply });
+  return { handled: true, replyText: friendlyReply };
+}
 
-  if (isSinhalaOrSinglish && !text.toLowerCase().startsWith("help")) {
-    const friendlyReply =
-      `👋 ආයුබෝවන්! මම ඔයාගේ Chithila Assistant.\n\n` +
-      `ඔයාට උදව්වක් ඕනෙද? මට මේ දේවල් පහසුවෙන්ම කරන්න පුළුවන්:\n\n` +
-      `🪖 *Passes:* _"Air force pass ekak hadanna bmk bandara 8993 today"_\n` +
-      `⏰ *Reminders:* _"හෙට උදේ 9ට Biyagama යන්න reminder එකක් දාන්න"_\n` +
-      `☀️ *Daily Briefing:* _"අද මොනවද තියෙන්නේ"_ හෝ _"today"_\n` +
-      `📝 *Notes:* _"Remember Nimal gave 42000"_\n\n` +
-      `ඕනෑම වෙලාවක Voice Note එකක් හෝ message එකක් දාන්න! 😊`;
-    await sendEvolutionWhatsApp({ to: senderNumber, message: friendlyReply });
-    return { handled: true, replyText: friendlyReply };
+/**
+ * Generates a warm, friendly, Singlish/Sinhala assistant response like a close buddy (Memorae style).
+ * Never outputs robotic errors or commands menus unless explicitly requested.
+ */
+export function generateFriendlyAssistantResponse(text: string, senderName?: string): string {
+  const clean = text.trim();
+  const lower = clean.toLowerCase();
+
+  // 1. Explicit Help query
+  if (lower === "help" || lower === "menu" || lower === "commands" || lower === "?") {
+    return (
+      `🤖 *Seranex & Chithila Assistant Help*\n\n` +
+      `*🪖 Operations:*\n` +
+      `• *Pass:* _Pass for Bandara 8993 tomorrow_\n` +
+      `• *Ref Lookup:* _ref 019_\n` +
+      `• *PO Lookup:* _po 6530010449_\n` +
+      `• *Unpaid Balances:* _unpaid_\n` +
+      `• *Passes History:* _passes_\n\n` +
+      `*🧠 Second Brain (Memorae-style):*\n` +
+      `• *Reminders:* _Remind me Friday to renew domain_\n` +
+      `• *Memories:* _Remember Nimal gave 42,000 for BIA hire_\n` +
+      `• *Recall:* _What price did we give Nimal?_\n` +
+      `• *Lists:* _Add diesel receipt to my list_ | _list_\n` +
+      `• *Daily Briefing:* _today_ or _ada monawada thiyenne_\n\n` +
+      `Send any voice note or message anytime!`
+    );
   }
 
-  // If no AI response, send default menu
-  await sendEvolutionWhatsApp({ to: senderNumber, message: reply });
-  return { handled: true, replyText: reply };
+  // 2. Greetings & Casual affirmation
+  if (
+    /^(hi|hello|hey|kohomada|machan|mchn|bro|ah|oi|suba udasanak|suba rathriyak|good morning|good evening)\b/i.test(lower) ||
+    lower === "ela" ||
+    lower === "elakiri" ||
+    lower === "ow" ||
+    lower === "hari"
+  ) {
+    return `Machan! Kohomada ithin? Ada monawada wada thiyenne? Pass ekak daanna da, reminder ekak daanna da, nathnam monawa hari mathak karala thiyanna da? Mama innawa help ekata! 🚀`;
+  }
+
+  // 3. Activity / Schedule statement (e.g. "ada palliye practice yanna thiyenawa bn", "wadata yanawa", "kade yanawa")
+  if (
+    /practice|palliye|church|pansal|clz|class|lecture|office|gedara|kade|match|trip|meeting|yanna|yanawa|thiyenawa|thiyenwa|thiyenne|inawa|inne|bn|bng/i.test(lower)
+  ) {
+    return `Elakiri machan! Eka amathaka novi inna mama reminder ekak daala thiyannada? වෙලාව කියන්න මම reminder එකක් දාන්නම්. 😊`;
+  }
+
+  // 4. Memory / Note intent
+  if (/remember|note|mathaka|save|liyapanko|liypn/i.test(lower)) {
+    return `Hari machan! Mama eka note karaganna puluwan. Eka list ekata danna da, nathnam reminder ekak danna da? Mata wisthara kiyanna. 👍`;
+  }
+
+  // 5. Sinhala script response
+  const isSinhala = /[\u0D80-\u0DFF]/.test(clean);
+  if (isSinhala) {
+    return `එළකිරි මචං! මට තේරුණා. මේ ගැන මම reminder එකක් දාලා තියන්නද, නැත්නම් note එකක් විදියට save කරන්නද? මොකක්ද මම කරන්න ඕනෙ කියලා කියන්න. 😊`;
+  }
+
+  // 6. Natural Singlish default
+  return `Elakiri machan! Oya kiyapu eka mata tharuna. Me sambandawa mama reminder ekak daala thiyanna da, nathnam note ekak save karannada? Mokakda mama karanna one kiyala kiyanna. 👍`;
 }
 
 /**
  * Handles PO, Ref, Unpaid, and Summary lookups
  */
-async function processGeneralTransportQuery(text: string): Promise<string> {
+async function processGeneralTransportQuery(text: string): Promise<string | null> {
   const q = text.trim().toLowerCase();
 
-  // 1. Help query
-  if (q === "help" || q === "hi" || q === "hello" || q === "menu" || q === "?") {
+  // 1. Explicit Help query
+  if (q === "help" || q === "menu" || q === "commands" || q === "?") {
     return (
       `🤖 *Seranex & Chithila Transport Assistant*\n\n` +
       `*Operational Commands:*\n` +
@@ -1580,13 +1624,5 @@ async function processGeneralTransportQuery(text: string): Promise<string> {
     );
   }
 
-  return (
-    `❓ Command not recognized.\n\n` +
-    `Try replying with:\n` +
-    `• *Pass for Bandara, lorry 8993 tomorrow*\n` +
-    `• *ref 019*\n` +
-    `• *po 6530010449*\n` +
-    `• *unpaid*\n` +
-    `• *today*`
-  );
+  return null;
 }

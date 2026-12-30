@@ -463,7 +463,7 @@ export async function executeSecondBrainCommand(params: {
     return reply;
   }
 
-  return "⚠️ Command not recognized. Send _help_ to see all operational and personal commands.";
+  return "Elakiri machan! Mata tharuna. Me sambandawa reminder ekak daannada nathnam note ekak save karannada? Mokakda karanna one kiyala kiyanna. 😊";
 }
 
 /**
