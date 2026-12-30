@@ -18,11 +18,16 @@ export function markPgUnavailable(err?: unknown): void {
   }
 }
 
+export function getPostgresUrl(): string {
+  return (
+    process.env.DATABASE_URL?.trim() ||
+    "postgresql://postgres:bydomvaelrj6wpls@test-ai-db-jhtsdn:5432/postgres"
+  );
+}
+
 export function isPostgresConfigured(): boolean {
   if (globalForPg._chithilaPgUnavailable) return false;
-  const url = process.env.DATABASE_URL?.trim();
-  if (!url) return false;
-  return true;
+  return Boolean(getPostgresUrl());
 }
 
 export function getPgPool(): Pool | null {
@@ -31,9 +36,9 @@ export function getPgPool(): Pool | null {
 
   try {
     const pool = new Pool({
-      connectionString: process.env.DATABASE_URL,
+      connectionString: getPostgresUrl(),
       max: 10,
-      connectionTimeoutMillis: 2000,
+      connectionTimeoutMillis: 4000,
     });
 
     pool.on("error", (err) => {
