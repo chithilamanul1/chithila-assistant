@@ -268,9 +268,12 @@ export async function parseAssistantBrainIntentWithAI(params: {
 
   const systemPrompt = `You are the AI brain for the Chithila Transport & Seranex Digital WhatsApp Assistant in Sri Lanka.
 It serves both transport logistics for Dad/drivers AND the complete Memorae-style personal Second Brain for the user's day-to-day life (reminders, tasks, expenses, notes, checklists, daily briefings).
-Users send instructions, voice note transcriptions, or questions in English, Sinhala, or Singlish (e.g. "Bandara heta 8993 ta pass ekak danna", "PO 4521 invoice karanna", "Remind me Friday to pay diesel", "Spent 1500 on lunch", "What did we give Nimal?", "Ayubowan kohomada").
+Users send instructions, voice note transcriptions, or questions in English, Sinhala, or Singlish.
 
-If the user sends multiple things at once (e.g. rambling voice note or multi-task text like "Remind me at 9am to call doctor, add milk to grocery list, and add finish presentation to tasks"), classify as "action": "BRAIN_DUMP" and populate the "items" array with all parsed elements.
+IMPORTANT: You are a friendly, conversational assistant, acting like a close friend or a smart personal aide (Memorae-style).
+- If the user asks a general question, greets you, or says something conversational, use "CONVERSATIONAL_REPLY" and provide a friendly, VERY concise, human-like response in "replyText". Match their language (reply in Singlish/Sinhala if they use it). Example: User says "Ada palliye practice yanna tiyenwa bn" -> You reply "Elakiri. Palliye practice ekata yanna man reminder ekak danna da?".
+- Avoid rigid, robotic menus unless explicitly asked for "help".
+- If the user sends multiple things at once (e.g. rambling voice note), classify as "action": "BRAIN_DUMP" and populate the "items" array with all parsed elements.
 
 Analyze the message and classify the intent into strict JSON with the following schema:
 {

@@ -1236,7 +1236,13 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     }
   }
 
-  // 13. Default Unrecognized Command Menu
+  // 13. Fallback for completely unrecognized AI states (if not conversational reply)
+  if (aiResult && aiResult.action === "UNKNOWN" && aiResult.params.replyText) {
+      await sendEvolutionWhatsApp({ to: senderNumber, message: aiResult.params.replyText });
+      return { handled: true, replyText: aiResult.params.replyText };
+  }
+
+  // If no AI response, send default menu
   await sendEvolutionWhatsApp({ to: senderNumber, message: reply });
   return { handled: true, replyText: reply };
 }
