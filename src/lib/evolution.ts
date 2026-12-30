@@ -39,11 +39,17 @@ export async function getEvolutionConfig(overrides?: Partial<EvolutionConfig>): 
     "chithila-portal"
   ).trim();
 
-  const enabled = Boolean(
-    overrides?.enabled ??
-    settings?.evolution_enabled ??
-    (process.env.EVOLUTION_ENABLED !== "false" && Boolean(apiUrl && apiKey))
-  );
+  // If explicitly disabled via override or env, respect it; otherwise enabled as long as apiUrl & apiKey are present
+  let enabled = true;
+  if (overrides?.enabled !== undefined) {
+    enabled = Boolean(overrides.enabled);
+  } else if (process.env.EVOLUTION_ENABLED === "false") {
+    enabled = false;
+  } else if (settings?.evolution_enabled === false && !apiUrl) {
+    enabled = false;
+  } else {
+    enabled = Boolean(apiUrl && apiKey);
+  }
 
   return { apiUrl, apiKey, instance, enabled };
 }

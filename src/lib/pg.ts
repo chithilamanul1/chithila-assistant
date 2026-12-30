@@ -103,10 +103,10 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
         invoice_cheque_payee TEXT DEFAULT 'V.H.L. Gunasekara',
         next_transport_ref_seq INTEGER DEFAULT 19,
         book_001_018_imported BOOLEAN DEFAULT FALSE,
-        evolution_api_url TEXT DEFAULT '',
-        evolution_api_key TEXT DEFAULT '',
-        evolution_instance_name TEXT DEFAULT 'chithila',
-        evolution_enabled BOOLEAN DEFAULT FALSE,
+        evolution_api_url TEXT DEFAULT 'https://evo.chithilatransport.lk',
+        evolution_api_key TEXT DEFAULT 'chithila_secret_key_2026',
+        evolution_instance_name TEXT DEFAULT 'chithila-portal',
+        evolution_enabled BOOLEAN DEFAULT TRUE,
         weekly_backup_enabled BOOLEAN DEFAULT TRUE,
         weekly_backup_email TEXT DEFAULT '',
         aks_gps_enabled BOOLEAN DEFAULT FALSE,
@@ -352,6 +352,7 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
       `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS discord_notifications_enabled BOOLEAN DEFAULT TRUE`,
       `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS device_failure_alerts_enabled BOOLEAN DEFAULT TRUE`,
       `UPDATE company_settings SET next_transport_ref_seq = 19 WHERE next_transport_ref_seq < 19`,
+      `UPDATE company_settings SET evolution_enabled = TRUE, evolution_api_url = COALESCE(NULLIF(evolution_api_url, ''), 'https://evo.chithilatransport.lk'), evolution_api_key = COALESCE(NULLIF(evolution_api_key, ''), 'chithila_secret_key_2026'), evolution_instance_name = COALESCE(NULLIF(evolution_instance_name, ''), 'chithila-portal') WHERE evolution_enabled IS NOT TRUE OR evolution_api_url = '' OR evolution_api_url IS NULL`,
 
       // PO requests columns
       `ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS invoice_number TEXT`,
