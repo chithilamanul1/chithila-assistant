@@ -918,32 +918,45 @@ export async function processWhatsAppAssistantQuery(text: string): Promise<strin
     );
   }
 
-  // 3. PO lookup (e.g. "po 6530010449", "6530010449")
-  const poMatch = q.match(/(?:po|po\s*#)?[^\d]*([0-9]{8,12})/i);
-  if (poMatch) {
-    const poNum = poMatch[1];
+  // 3. PO lookup (e.g. "po 6530010449", "po# 6530010449", or standalone 10-digit PO number)
+  let poNum: string | null = null;
+  let isExplicitPo = false;
+  const explicitPoMatch = q.match(/\b(?:po|po\s*#|p\.o\.?|purchase\s*order)\s*[:=\-#]?\s*([0-9]{6,12})\b/i);
+  if (explicitPoMatch) {
+    poNum = explicitPoMatch[1];
+    isExplicitPo = true;
+  } else {
+    const rawTrim = q.trim();
+    // Standalone 8-12 digit number that is NOT a Sri Lankan phone number (07x, 011x, 94x) or NIC
+    if (/^[0-9]{8,12}$/.test(rawTrim) && !rawTrim.startsWith("07") && !rawTrim.startsWith("011") && !rawTrim.startsWith("94")) {
+      poNum = rawTrim;
+    }
+  }
+
+  if (poNum) {
     const po = allPos.find((p) => p.po_number === poNum || p.po_number.includes(poNum));
 
-    if (!po) {
+    if (po) {
+      const amt = Number(po.invoice_amount) || 0;
+      const recv = Number(po.received_amount) || 0;
+      const bal = Math.max(0, amt - recv);
+
+      return (
+        `📋 *PO #${po.po_number} Details:*\n` +
+        `🔖 *Ref No:* ${po.ref_no || po.transport_ref_no || "-"}\n` +
+        `📅 *Date:* ${po.cusdec_close_on || po.created_at.slice(0, 10)}\n` +
+        `🚛 *Vehicle:* ${po.vehicle_no || "-"}\n` +
+        `📦 *Cusdec:* ${po.cusdec_no || "-"}\n` +
+        `🔄 *Status:* ${po.status}\n` +
+        `💰 *Billed Amount:* RS ${amt.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+        `💳 *Payment:* ${po.payment_status || "UNBILLED"}` +
+        (recv > 0 ? ` (Recv: RS ${recv.toLocaleString("en-US")}, Bal: RS ${bal.toLocaleString("en-US")})` : "") +
+        `\n📁 *Docs Attached:* ${po.documents?.length || 0}`
+      );
+    } else if (isExplicitPo) {
       return `❌ No PO found for *${poNum}*.`;
     }
-
-    const amt = Number(po.invoice_amount) || 0;
-    const recv = Number(po.received_amount) || 0;
-    const bal = Math.max(0, amt - recv);
-
-    return (
-      `📋 *PO #${po.po_number} Details:*\n` +
-      `🔖 *Ref No:* ${po.ref_no || po.transport_ref_no || "-"}\n` +
-      `📅 *Date:* ${po.cusdec_close_on || po.created_at.slice(0, 10)}\n` +
-      `🚛 *Vehicle:* ${po.vehicle_no || "-"}\n` +
-      `📦 *Cusdec:* ${po.cusdec_no || "-"}\n` +
-      `🔄 *Status:* ${po.status}\n` +
-      `💰 *Billed Amount:* RS ${amt.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
-      `💳 *Payment:* ${po.payment_status || "UNBILLED"}` +
-      (recv > 0 ? ` (Recv: RS ${recv.toLocaleString("en-US")}, Bal: RS ${bal.toLocaleString("en-US")})` : "") +
-      `\n📁 *Docs Attached:* ${po.documents?.length || 0}`
-    );
+    // If not explicitly requested as PO, fall through to other handlers
   }
 
   // 4. Unpaid / Due / Pending query

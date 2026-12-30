@@ -502,6 +502,18 @@ export interface AirforcePassRecord {
   updated_at: string;
 }
 
+export interface AirforceDriverProfile {
+  id: string;
+  driver_name: string;
+  nickname: string;
+  driver_id_card: string;
+  driver_phone?: string | null;
+  default_vehicle?: string | null;
+  notes?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 // --- Audit Log Types ---
 export type AuditChannel = "WEB" | "WHATSAPP" | "CRON" | "SYSTEM";
 
@@ -639,3 +651,29 @@ export interface UserTaskRecord {
   created_at: string;
   updated_at: string;
 }
+
+// --- Home & Family Financial Manager ---
+export type FamilyMember = "ME" | "MOM" | "DAD" | "HOME" | "OTHER";
+
+export interface FamilyExpenseRecord {
+  id: string;
+  owner_id: string;
+  member: FamilyMember;
+  amount: number;
+  category: string;
+  description: string;
+  expense_date: string; // YYYY-MM-DD
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FamilyExpenseMonthlySummary {
+  year: number;
+  month: number; // 1-12
+  monthName: string;
+  totalAmount: number;
+  byMember: Record<FamilyMember, number>;
+  byCategory: Record<string, number>;
+  recentExpenses: FamilyExpenseRecord[];
+}
+

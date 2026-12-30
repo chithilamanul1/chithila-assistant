@@ -215,6 +215,11 @@ export interface TeamReminderParam {
 export interface AssistantParsedAction {
   action:
     | "CREATE_PASS"
+    | "SAVE_DRIVER"
+    | "SERANEX_PROPOSAL"
+    | "SERANEX_RECEIPT"
+    | "SERANEX_INVOICE"
+    | "CHITHILA_INVOICE"
     | "ADD_PO"
     | "INVOICE_PO"
     | "SEND_DOCUMENTS"
@@ -229,17 +234,33 @@ export interface AssistantParsedAction {
     | "UNPAID_SUMMARY"
     | "BRAIN_DUMP"
     | "EXPENSE_LOG"
+    | "EXPENSE_SUMMARY"
     | "CONVERSATIONAL_REPLY"
     | "UNKNOWN";
   confidence: number;
   params: {
     driverName?: string | null;
+    nickname?: string | null;
     driverNic?: string | null;
     driverPhone?: string | null;
     vehicleNumber?: string | null;
+    defaultVehicle?: string | null;
     visitDate?: string | null;
     poNumber?: string | null;
     customer?: string | null;
+    clientName?: string | null;
+    clientCompany?: string | null;
+    clientEmail?: string | null;
+    projectTitle?: string | null;
+    projectGoal?: string | null;
+    totalLkr?: number | null;
+    advanceLkr?: number | null;
+    balanceLkr?: number | null;
+    currency?: "LKR" | "USD" | null;
+    startingPoint?: string | null;
+    destination?: string | null;
+    vehicleType?: string | null;
+    itemsList?: Array<{ description: string; amount: number; quantity?: number }> | null;
     reminderTitle?: string | null;
     reminderDateStr?: string | null;
     isCritical?: boolean | null;
@@ -249,6 +270,9 @@ export interface AssistantParsedAction {
     taskTitle?: string | null;
     expenseAmount?: number | null;
     expenseCategory?: string | null;
+    expenseMember?: "ME" | "MOM" | "DAD" | "HOME" | "ALL" | null;
+    expensePeriod?: "TODAY" | "THIS_MONTH" | "LAST_MONTH" | null;
+    expenseTitle?: string | null;
     replyText?: string | null;
     teamReminders?: TeamReminderParam[] | null;
   };
@@ -314,23 +338,90 @@ SPECIAL LOGISTICS & SECOND BRAIN RULES:
   Set "action": "TEAM_REMINDERS".
   In params.teamReminders, extract each person's targetName, optional targetPhone, their task, and dateStr/timeStr.
 
+CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
+- NEVER classify user questions as "TASK_ADD"!
+- When the user asks a question, requests information, or asks for a saved number/fact (e.g. "Ammage phone number eka kiyapan", "Ammage phone number eka mokakda", "Where did I put my keys?", "NIC eka mokakda", "what is...", "mathakada...", "who is..."):
+  - If it is asking to retrieve a stored fact, note, contact, or memory, CLASSIFY AS "RECALL" with params.recallQuery set to the topic (e.g. "Ammage phone number").
+  - If it is a general, philosophical, or conversational question (e.g. "kohomada bro", "what is the capital of France", "oyata puluwanda mata help karanna"), CLASSIFY AS "CONVERSATIONAL_REPLY".
+  - DO NOT create a task just because someone asks a question or asks for information!
+  - Only classify as "TASK_ADD" if the user EXPLICITLY gives an imperative command to add an item to their task board / to-do list (e.g. "add task: inspect lorry 8993 brakes", "task: renew permit", "to-do list ekata danna", "wade note karaganna").
+
+- For "RECALL":
+  Triggered when user asks to recall stored information, memory, phone numbers, notes, locations, or facts.
+  Examples: "ammage phone number eka kiyapan", "ammage phone number eka mokakda", "recall Ammage phone number", "where is my passport", "mathakada Sarath ge ganan", "what is Dinesh's phone number", "NIC eka kiyapan".
+  Set "action": "RECALL" and extract params.recallQuery (e.g. "Ammage phone number", "passport", "Sarath ganan").
+
+- For "EXPENSE_LOG" (Home & Family Financial Manager):
+  Triggered when the user mentions an expense, spending, bill, or purchase in English, Sinhala, or Singlish.
+  Examples:
+  - "Ammata beheth gaththa 4500" -> member: "MOM", amount: 4500, category: "Medical & Health", title: "Beheth gaththa"
+  - "Ammage phone bill 1200 gewwa" -> member: "MOM", amount: 1200, category: "Utilities & Bills", title: "Phone bill"
+  - "Current bill 12500 gewwa" -> member: "HOME", amount: 12500, category: "Utilities & Bills", title: "Current bill"
+  - "Water bill 1800" -> member: "HOME", amount: 1800, category: "Utilities & Bills", title: "Water bill"
+  - "Gedara badu gaththa 8500" -> member: "HOME", amount: 8500, category: "Groceries & House", title: "Gedara badu"
+  - "Thaththata salli 10000 dunna" -> member: "DAD", amount: 10000, category: "General", title: "Salli dunna"
+  - "Lorry tyre ekak damma 48000" -> member: "DAD", amount: 48000, category: "Fuel & Vehicle", title: "Lorry tyre"
+  - "Mata shirt ekak gaththa 5000" -> member: "ME", amount: 5000, category: "Personal & Shopping", title: "Shirt ekak"
+  - "Kade giya 3200" -> member: "ME", amount: 3200, category: "Groceries & House", title: "Kade giya"
+  - "Diesel 15000" -> member: "DAD", amount: 15000, category: "Fuel & Vehicle", title: "Diesel"
+  - "Lunch 850" -> member: "ME", amount: 850, category: "Food & Dining", title: "Lunch"
+  - "Class fees 5000" -> member: "ME", amount: 5000, category: "Education", title: "Class fees"
+  Set "action": "EXPENSE_LOG".
+  Extract:
+  - params.expenseAmount (number, e.g. 4500)
+  - params.expenseMember: "MOM" (if Amma/Mom), "DAD" (if Thaththa/Dad/Lorry), "HOME" (if household bills/electricity/water/wifi/groceries for home), or "ME" (if personal/default)
+  - params.expenseCategory: e.g. "Groceries & House", "Utilities & Bills", "Medical & Health", "Fuel & Vehicle", "Food & Dining", "Education", "Personal & Shopping", "General"
+  - params.expenseTitle: description of the item
+
+- For "EXPENSE_SUMMARY":
+  Triggered when user asks to see expenses, monthly summaries, family spending, or how much was spent.
+  Examples: "expenses summary", "viyadam monawada", "mey maase viyadam", "ammage viyadam kiyada", "gedara bills kiyada", "how much spent this month", "ammata kochchara giyada", "daily expense", "ada viyadam monada", "expenses this month", "viyadam list eka".
+  Set "action": "EXPENSE_SUMMARY".
+  Extract:
+  - params.expenseMember: "MOM" (if asked specifically for Amma/Mom), "DAD" (if asked for Dad), "HOME" (if asked for home bills), "ME" (if asked for own), or "ALL" (if total/overall)
+  - params.expensePeriod: "TODAY" (if ada/today), "THIS_MONTH" (default), or "LAST_MONTH"
+
 - For "CONVERSATIONAL_REPLY":
   Triggered for greetings, chatting, or casual remarks (e.g. "machan kohomada", "ada palliye practice yanna tiyenwa bn", "ela", "elakiri", "oyata puluwanda mata help karanna").
   Provide a warm, friendly, Sinhala/Singlish response as a close buddy (Memorae-style) in "replyText". NEVER return a robotic menu!
 
+- For "SAVE_DRIVER":
+  Triggered when the user registers or saves driver details (NIC, phone, vehicle, name) for future automatic recall.
+  Examples: "Dinesh ge details: NIC 199234567890, phone 0712345678, lorry 8993", "driver save karanna Dinesh, 921456789V, 0711122334", "save driver Bandara 870920326V 0775220563", "Dinesh ge wisthara save karanna".
+  Extract driverName, nickname, driverNic, driverPhone, defaultVehicle.
+
 - For "CREATE_PASS":
-  Triggered when the user asks for a day pass, airforce pass, BIA pass, or security pass (e.g., "airforce pass ekak hadanna bmk bandara ,2090201088285v .0775220563 , today", "pass for Bandara", "pass ekak danna").
-  Extract:
-  - driverName: Driver's name (e.g. "bmk bandara" -> "B. M. D. K. Bandara", or "Bandara", "Sarath", etc.)
-  - driverNic: Sri Lankan NIC/ID if present (e.g. "2090201088285v", "870920326V")
-  - driverPhone: Phone number if present (e.g. "0775220563", "0776562266")
-  - vehicleNumber: Lorry / vehicle number if mentioned (e.g. "8993", "WP PP - 8993"). CRITICAL: If vehicle number is NOT specified or omitted in the message, default vehicleNumber to "WP PP - 8993".
-  - visitDate: e.g. "today", "tomorrow", or specific date.
-  Support unstructured, informal comma- or dot-separated messages like "airforce pass ekak hadanna bmk bandara ,2090201088285v .0775220563 , today" reliably!
+  Triggered when the user asks for a day pass, airforce pass, BIA pass, or security pass (e.g., "Pass for Dinesh, lorry 8993 tomorrow", "Dinesh ta pass ekak danna heta", "airforce pass ekak hadanna bmk bandara ,2090201088285v .0775220563 , today").
+  CRITICAL:
+  - Extract driverName EXACTLY as specified by user (e.g. "Dinesh", "Bandara", "Sarath", "B.M.K. Bandara"). NEVER replace or hallucinate dummy names or initials like "B. M. D. K. Bandara" unless the user explicitly said Bandara!
+  - If user mentions NIC/ID (e.g. "2090201088285v"), extract driverNic. If omitted, set to null so the database driver profile memory can fill it.
+  - If user mentions phone, extract driverPhone. If omitted, set to null.
+  - If user mentions vehicle/lorry (e.g. "8993"), extract vehicleNumber as "WP PP - 8993". If omitted, leave null so driver profile default can fill it.
+  - visitDate: "today" or "tomorrow" or specific date.
+
+- For "SERANEX_PROPOSAL":
+  Triggered when user asks to create or generate a project proposal, quotation, or scope document for Seranex.
+  Examples: "Seranex proposal ekak hadanna client: MAS Holdings, project: AI Chatbot, price: 150000", "proposal for ABC logistics website 120,000 LKR", "project proposal for Apex Soft 200,000".
+  Extract clientName, projectTitle, projectGoal, totalLkr, itemsList.
+
+- For "SERANEX_RECEIPT":
+  Triggered when user asks for a payment receipt for Seranex.
+  Examples: "Seranex receipt ekak hadanna client: Apex Soft, amount: 50,000", "receipt for MAS 75000".
+  Extract clientName, projectTitle, totalLkr.
+
+- For "SERANEX_INVOICE":
+  Triggered when user asks for an IT / digital software invoice for Seranex.
+  Examples: "Seranex invoice client: Apex Soft, amount: 80,000", "IT invoice for Seranex client MAS 120000".
+  Extract clientName, clientCompany, clientEmail, totalLkr, currency, itemsList.
+
+- For "CHITHILA_INVOICE":
+  Triggered when user asks for a direct transport hire invoice for Chithila Transport.
+  Examples: "Chithila invoice ekak hadanna, customer: MAS Holdings, vehicle: WP PP-8993, route: BIA to Biyagama, amount: 45000", "transport invoice MAS 45000 BIA to Katunayake".
+  Extract customer (or clientName), vehicleNumber, vehicleType, startingPoint, destination, totalLkr, driverName.
 
 Analyze the message and classify the intent into strict JSON with the following schema:
 {
-  "action": "CREATE_PASS" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "TEAM_REMINDERS" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "TASK_ADD" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "BRAIN_DUMP" | "EXPENSE_LOG" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
+  "action": "CREATE_PASS" | "SAVE_DRIVER" | "SERANEX_PROPOSAL" | "SERANEX_RECEIPT" | "SERANEX_INVOICE" | "CHITHILA_INVOICE" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "TEAM_REMINDERS" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "TASK_ADD" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "BRAIN_DUMP" | "EXPENSE_LOG" | "EXPENSE_SUMMARY" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
   "confidence": number between 0 and 1,
   "params": {
     "driverName": string | null,

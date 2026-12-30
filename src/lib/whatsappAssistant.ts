@@ -3,6 +3,7 @@ import {
   createManualPORequest,
   createMemory,
   createPendingAction,
+  findAirforceDriverProfile,
   findUserByPhone,
   getActivePendingAction,
   getAirforcePassById,
@@ -19,6 +20,11 @@ import {
   updateAirforcePassStatus,
   updatePendingActionStatus,
   updatePORequestDetails,
+  upsertAirforceDriverProfile,
+  createFamilyExpense,
+  getFamilyExpenseMonthlySummary,
+  getFamilyExpenseDailySummary,
+  listFamilyExpenses,
 } from "./db";
 import { generateAirForcePassPdf } from "./airforcePassPdf";
 import { sendAirforcePassEmail } from "./airforceEmail";
@@ -32,11 +38,16 @@ import {
   calculateInvoiceTotalBalance,
 } from "./invoiceDefaults";
 import { generateChithilaInvoicePdf } from "./invoicePdf";
+import {
+  generateSeranexProposalPdf,
+  generateSeranexInvoicePdf,
+  generateChithilaInvoicePdf as generateChithilaTransportInvoicePdf,
+} from "../services/pdf";
 import { dispatchPoDocuments } from "./poDispatch";
 import { parseSecondBrainIntent, executeSecondBrainCommand, processBrainDump, executeTeamRemindersCommand } from "./secondBrain";
 import { parseAssistantBrainIntentWithAI } from "./ai";
 import { generateSinhalaTTS } from "./tts";
-import type { AirforcePassRecord, InvoicePayload, PortalUser } from "./types";
+import type { AirforcePassRecord, InvoicePayload, PortalUser, FamilyMember, FamilyExpenseRecord } from "./types";
 
 export interface InboundWhatsAppMessage {
   messageId: string;
@@ -107,20 +118,20 @@ export async function isAllowlistedSender(phone: string): Promise<{ authorized: 
 }
 
 /**
- * Parses relative date strings ("tomorrow", "today", "friday") into YYYY-MM-DD
+ * Parses relative date strings ("tomorrow", "today", "friday") into YYYY-MM-DD (Sri Lanka Asia/Colombo local time)
  */
 export function parseRelativeDate(input: string): string {
   const text = input.trim().toLowerCase();
   const now = new Date();
+  const sriLankaDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" });
 
   if (text.includes("tomorrow") || text.includes("heta") || text.includes("heto")) {
-    const tomorrow = new Date(now);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    return tomorrow.toISOString().slice(0, 10);
+    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    return sriLankaDate.format(tomorrow);
   }
 
   if (text.includes("today") || text.includes("ada")) {
-    return now.toISOString().slice(0, 10);
+    return sriLankaDate.format(now);
   }
 
   // Day names (e.g. "friday", "on monday")
@@ -141,7 +152,7 @@ export function parseRelativeDate(input: string): string {
       let diff = dayIndex - currentDay;
       if (diff <= 0) diff += 7; // Next occurrence
       target.setDate(target.getDate() + diff);
-      return target.toISOString().slice(0, 10);
+      return sriLankaDate.format(target);
     }
   }
 
@@ -158,10 +169,8 @@ export function parseRelativeDate(input: string): string {
     return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
   }
 
-  // Default to tomorrow for passes
-  const def = new Date(now);
-  def.setDate(def.getDate() + 1);
-  return def.toISOString().slice(0, 10);
+  // Default to today in Sri Lanka time if unspecified
+  return sriLankaDate.format(now);
 }
 
 async function handleImmediatePassGeneration(params: {
@@ -226,6 +235,16 @@ async function handleImmediatePassGeneration(params: {
     metadata: { passRef: pass.pass_ref, vehicle: vehicleNumber, driver: driverName, date: visitDate },
     channel: "WHATSAPP",
   });
+
+  // Auto-save or update driver profile memory so future passes can be recalled by driver nickname/name
+  await upsertAirforceDriverProfile({
+    driver_name: driverName,
+    nickname: driverName.split(/\s+/)[0] || driverName,
+    driver_id_card: driverIdCard,
+    driver_phone: driverPhone,
+    default_vehicle: vehicleNumber,
+    notes: `Auto-saved from pass ${passRef}`,
+  }).catch((err) => console.warn("[Driver Memory Upsert Note]", err));
 
   // 5. Send PDF Document directly to WhatsApp
   const mediaRes = await sendEvolutionMedia({
@@ -707,9 +726,9 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       matchedDriver = drivers.find((d) => (d.assigned_vehicle || "").replace(/\D/g, "") === digits) || null;
     }
 
-    const driverName = matchedDriver?.full_name || matchedDriver?.username || "";
-    const driverIdCard = matchedDriver?.id_card || matchedDriver?.nic_number || "";
-    const driverPhone = matchedDriver?.phone || "";
+    let driverName = matchedDriver?.full_name || matchedDriver?.username || "";
+    let driverIdCard = matchedDriver?.id_card || matchedDriver?.nic_number || "";
+    let driverPhone = matchedDriver?.phone || "";
 
     // Field-level extractions from text (e.g. "Driver: B. M. D. K. Bandara, NIC: 870920326V, Vehicle: WP PP-8993, Phone: 0776562266" or informal "airforce pass ekak hadanna bmk bandara ,2090201088285v .0775220563 , today")
     const driverFieldMatch = text.match(/(?:driver|nama|name)\s*[:=\-]?\s*([a-zA-Z\.\s]{3,35})(?:,|\n|\.|\bnic\b|\bvehicle\b|\bphone\b|\blorry\b|$)/i);
@@ -726,6 +745,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       if (lower.includes("bmk") || lower.includes("bandara")) finalDriverName = "B. M. D. K. Bandara";
       else if (lower.includes("sarath")) finalDriverName = "Sarath";
       else if (lower.includes("nimal")) finalDriverName = "Nimal";
+      else if (lower.includes("dinesh")) finalDriverName = "Dinesh";
       else {
         const informalMatch = text.match(/(?:pass\s+ekak\s+hadanna|pass\s+hadanna|hadanna|hdpn|create\s+pass|pass\s+for|pass)\s+([a-zA-Z\.\s]{2,25})(?:,|\.|\n|$)/i);
         if (informalMatch && !informalMatch[1].toLowerCase().includes("ekak") && !informalMatch[1].toLowerCase().includes("pass")) {
@@ -733,8 +753,22 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
         }
       }
     }
-    if (finalDriverName && (finalDriverName.toLowerCase().includes("bmk") || finalDriverName.toLowerCase().includes("bandara"))) {
-      finalDriverName = "B. M. D. K. Bandara";
+
+    // Look up saved driver profile in memory
+    if (finalDriverName) {
+      const savedProfile = await findAirforceDriverProfile(finalDriverName);
+      if (savedProfile) {
+        finalDriverName = savedProfile.driver_name || finalDriverName;
+        if (!nicFieldMatch && savedProfile.driver_id_card) {
+          driverIdCard = savedProfile.driver_id_card;
+        }
+        if (!phoneFieldMatch && savedProfile.driver_phone) {
+          driverPhone = savedProfile.driver_phone;
+        }
+        if (!vehicleNo && savedProfile.default_vehicle) {
+          vehicleNo = savedProfile.default_vehicle;
+        }
+      }
     }
 
     // Default vehicle to driver's assigned vehicle or Chithila primary fleet lorry (WP PP - 8993)
@@ -983,31 +1017,50 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     return { handled: true, replyText: confirmPrompt };
   }
 
-  // 10. Direct Expense Fast-Path (e.g. "Kade giya 3500", "diesel 12000", "kade giya rs. 3500")
-  const expenseMatch = text.match(/^(kade\s*giya|diesel|thela?|lunch|tea|food|bath|repair|tyre|service)\s*(?:rs\.?|lkr)?\s*([0-9,]+)/i);
-  if (expenseMatch) {
-    const category = expenseMatch[1].trim();
-    const rawAmt = expenseMatch[2].replace(/,/g, "");
+  // Helper to send WhatsApp text and optional Sinhala TTS voice note (if user sent voice or requested audio)
+  const sendAssistantReply = async (messageText: string) => {
+    await sendEvolutionWhatsApp({ to: senderNumber, message: messageText });
+    if (msg.isVoiceNote || /\b(?:voice|audio|katha|sound)\b/i.test(text)) {
+      generateSinhalaTTS(messageText)
+        .then(async (audioBuf) => {
+          if (audioBuf) {
+            await sendEvolutionWhatsAppVoice({
+              to: senderNumber,
+              audioBuffer: audioBuf,
+            });
+          }
+        })
+        .catch((err) => console.warn("[Voice Reply Dispatch Error]", err));
+    }
+  };
+
+  // 10. Direct Expense Fast-Path (Home & Family Financial Manager: Mom, Dad, Home, Me)
+  const expenseFastMatch =
+    text.match(
+      /^(ammata|ammage|amma|thaththata|thaththage|thaththa|current\s*bill|water\s*bill|wifi\s*bill|electricity\s*bill|gedara\s*badu|kade\s*giya|diesel|thela?|lunch|tea|food|bath|class\s*fees|repair|tyre|service)\s*(?:rs\.?|lkr)?\s*([0-9,]+)(?:\s*(?:gewwa|gaththa|dunna))?/i
+    ) ||
+    text.match(/^(?:bought|paid|spent|gewwa|gaththa)\s+(.+?)\s*(?:rs\.?|lkr)?\s*([0-9,]+)/i);
+
+  if (expenseFastMatch) {
+    const rawAmt = (expenseFastMatch[2] || "").replace(/,/g, "");
     const amountNum = parseFloat(rawAmt) || 0;
 
-    await createMemory({
-      owner_id: senderNumber,
-      source_type: "TEXT",
-      content_text: `Expense: ${category} - LKR ${amountNum.toLocaleString("en-US")}`,
-      is_archived: false,
-    });
+    if (amountNum > 0) {
+      const { member, category, description } = detectFamilyMemberAndCategory(text);
+      const expenseRecord = await createFamilyExpense({
+        ownerId: senderNumber,
+        member,
+        amount: amountNum,
+        category,
+        description,
+      });
 
-    const expenseReply =
-      `🛒 *Expense Logged!*\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `• *Category:* ${category}\n` +
-      `• *Amount:* LKR ${amountNum.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
-      `• *Recorded by:* ${user?.full_name || (isDad ? "Dad" : "WhatsApp")}\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `Saved to your personal Second Brain.`;
+      const summary = await getFamilyExpenseMonthlySummary();
+      const expenseReply = await formatFamilyExpenseLoggedReply(expenseRecord, summary);
 
-    await sendEvolutionWhatsApp({ to: senderNumber, message: expenseReply });
-    return { handled: true, replyText: expenseReply };
+      await sendAssistantReply(expenseReply);
+      return { handled: true, replyText: expenseReply };
+    }
   }
 
   // 11. Check for Document Dispatch Intent (e.g. "send documents for po 4521", "send po 4521 documents", "submit po 4521")
@@ -1059,23 +1112,6 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     return { handled: true, replyText: confirmPrompt };
   }
 
-  // Helper to send WhatsApp text and optional Sinhala TTS voice note (if user sent voice or requested audio)
-  const sendAssistantReply = async (messageText: string) => {
-    await sendEvolutionWhatsApp({ to: senderNumber, message: messageText });
-    if (msg.isVoiceNote || /\b(?:voice|audio|katha|sound)\b/i.test(text)) {
-      generateSinhalaTTS(messageText)
-        .then(async (audioBuf) => {
-          if (audioBuf) {
-            await sendEvolutionWhatsAppVoice({
-              to: senderNumber,
-              audioBuffer: audioBuf,
-            });
-          }
-        })
-        .catch((err) => console.warn("[Voice Reply Dispatch Error]", err));
-    }
-  };
-
   // 10. Check for Memorae Second Brain Intents (Reminders, Facts, Lists, Kanban Tasks, Today)
   const brainIntent = parseSecondBrainIntent(text);
   if (brainIntent.intent !== "UNKNOWN") {
@@ -1110,37 +1146,343 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     // A. Pass Creation via AI
     if (aiResult.action === "CREATE_PASS") {
       const p = aiResult.params;
-      const drivers = await listUsers("DRIVER");
-      let matchedDriver = null;
-      if (p.driverName) {
-        const pLower = p.driverName.toLowerCase();
-        matchedDriver = drivers.find((d) => (d.full_name || d.username).toLowerCase().includes(pLower)) || null;
-      }
-      const vehicleNo =
-        p.vehicleNumber ||
-        (matchedDriver?.assigned_vehicle ? (matchedDriver.assigned_vehicle.startsWith("WP") ? matchedDriver.assigned_vehicle : `WP PP - ${matchedDriver.assigned_vehicle.replace(/\D/g, "")}`) : "") ||
-        "WP PP - 8993";
-      let driverName = matchedDriver?.full_name || p.driverName || "B. M. D. K. Bandara";
-      if (driverName.toLowerCase().includes("bmk") || driverName.toLowerCase().includes("bandara")) {
-        driverName = "B. M. D. K. Bandara";
-      }
-      const driverNic = p.driverNic || matchedDriver?.id_card || matchedDriver?.nic_number || "870920326V";
-      const driverPhone = p.driverPhone || matchedDriver?.phone || senderNumber;
+      let driverName = p.driverName?.trim() || "";
+      let driverNic = p.driverNic?.trim() || "";
+      let driverPhone = p.driverPhone?.trim() || "";
+      let vehicleNo = p.vehicleNumber?.trim() || "";
       const visitDate = parseRelativeDate(p.visitDate || "today");
 
-      if (vehicleNo && driverName) {
-        return handleImmediatePassGeneration({
-          senderNumber,
-          user,
-          isDad,
-          driverName,
-          driverIdCard: driverNic,
-          vehicleNumber: vehicleNo.toUpperCase(),
-          driverPhone,
-          visitDate,
-          rawText: text,
-        });
+      // 1. Check Driver Memory profile (airforce_driver_profiles)
+      if (driverName) {
+        const savedProfile = await findAirforceDriverProfile(driverName);
+        if (savedProfile) {
+          if (!driverNic) driverNic = savedProfile.driver_id_card;
+          if (!driverPhone && savedProfile.driver_phone) driverPhone = savedProfile.driver_phone;
+          if (!vehicleNo && savedProfile.default_vehicle) vehicleNo = savedProfile.default_vehicle;
+          if (savedProfile.driver_name && savedProfile.driver_name.length > driverName.length) {
+            driverName = savedProfile.driver_name;
+          }
+        }
       }
+
+      // 2. Check portal users with role DRIVER
+      if (!driverNic || !driverPhone || !vehicleNo) {
+        const drivers = await listUsers("DRIVER");
+        const matchedDriver = driverName
+          ? drivers.find((d) => (d.full_name || d.username).toLowerCase().includes(driverName.toLowerCase()))
+          : null;
+        if (matchedDriver) {
+          if (!driverName) driverName = matchedDriver.full_name || matchedDriver.username;
+          if (!driverNic) driverNic = matchedDriver.id_card || matchedDriver.nic_number || "";
+          if (!driverPhone) driverPhone = matchedDriver.phone || "";
+          if (!vehicleNo && matchedDriver.assigned_vehicle) {
+            const rawVeh = matchedDriver.assigned_vehicle.trim();
+            vehicleNo = rawVeh.toUpperCase().startsWith("WP")
+              ? rawVeh.toUpperCase()
+              : `WP PP - ${rawVeh.replace(/\D/g, "")}`;
+          }
+        }
+      }
+
+      // 3. Sensible defaults if still unprovided
+      if (!vehicleNo) vehicleNo = "WP PP - 8993";
+      if (!driverName) driverName = "Driver";
+      if (!driverNic) driverNic = "870920326V";
+      if (!driverPhone) driverPhone = senderNumber;
+
+      // Auto-save or update profile for future 1-word pass creations
+      await upsertAirforceDriverProfile({
+        driver_name: driverName,
+        nickname: p.driverName?.trim() || driverName.split(/\s+/)[0] || driverName,
+        driver_id_card: driverNic,
+        driver_phone: driverPhone,
+        default_vehicle: vehicleNo,
+      }).catch((err) => console.warn("[Driver Memory Upsert Note]", err));
+
+      return handleImmediatePassGeneration({
+        senderNumber,
+        user,
+        isDad,
+        driverName,
+        driverIdCard: driverNic,
+        vehicleNumber: vehicleNo.toUpperCase(),
+        driverPhone,
+        visitDate,
+        rawText: text,
+      });
+    }
+
+    // A2. Save Driver Profile into Memory
+    if (aiResult.action === "SAVE_DRIVER") {
+      const p = aiResult.params;
+      const driverName = p.driverName || p.nickname || "Driver";
+      const nic = p.driverNic || "";
+      const phone = p.driverPhone || null;
+      const vehicle = p.defaultVehicle || p.vehicleNumber || "WP PP - 8993";
+      const nickname = p.nickname || driverName.split(/\s+/)[0] || driverName;
+
+      if (!nic) {
+        const askNic = `⚠️ Driver *${driverName}* ගේ NIC (හැඳුනුම්පත් අංකය) එක සඳහන් කරන්න. (උදා: _${driverName} NIC 199012345678 phone 0712345678_)`;
+        await sendEvolutionWhatsApp({ to: senderNumber, message: askNic });
+        return { handled: true, replyText: askNic };
+      }
+
+      const saved = await upsertAirforceDriverProfile({
+        driver_name: driverName,
+        nickname,
+        driver_id_card: nic,
+        driver_phone: phone,
+        default_vehicle: vehicle,
+        notes: `Saved via WhatsApp by ${user?.full_name || senderNumber}`,
+      });
+
+      const reply =
+        `✅ *Driver Profile Saved Successfully!*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `👤 *Driver:* ${saved.driver_name}\n` +
+        `🔖 *Nickname / Short:* ${saved.nickname}\n` +
+        `🪪 *NIC Number:* ${saved.driver_id_card}\n` +
+        `📱 *Phone:* ${saved.driver_phone || "N/A"}\n` +
+        `🚛 *Default Vehicle:* ${saved.default_vehicle || "WP PP - 8993"}\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `දැන් ඔයාට "_Pass for ${saved.nickname} tomorrow_" හෝ "_${saved.nickname} ta pass ekak danna_" කියලා කෙලින්ම pass එකක් හදන්න පුළුවන්! 🚀`;
+
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply };
+    }
+
+    // A3. Seranex Project Proposal via AI
+    if (aiResult.action === "SERANEX_PROPOSAL") {
+      const p = aiResult.params;
+      const clientName = p.clientName || p.customer || "Valued Client";
+      const projectTitle = p.projectTitle || "Digital Solution Platform & AI Integration";
+      const projectGoal = p.projectGoal || `Custom software & digital engineering solution tailored for ${clientName}.`;
+      const totalAmount = p.totalLkr || 75000;
+
+      const priceBreakdown = p.itemsList && p.itemsList.length > 0
+        ? p.itemsList.map((item) => ({
+            service: item.description,
+            amount_lkr: item.amount,
+          }))
+        : [
+            {
+              service: projectTitle,
+              description: "Full end-to-end development, deployment & cloud setup",
+              amount_lkr: totalAmount,
+            },
+          ];
+
+      const proposalResult = await generateSeranexProposalPdf({
+        clientName,
+        documentTitle: "PROJECT PROPOSAL",
+        projectGoal,
+        whatWeWillBuild: [
+          {
+            code: "A",
+            title: projectTitle,
+            description: projectGoal,
+            bullets: [
+              "Production-grade modern web/mobile platform",
+              "Automated workflows & instant notifications",
+              "Secure cloud hosting & responsive UX",
+            ],
+          },
+        ],
+        projectSteps: [
+          { step: 1, text: "Requirement Discovery & Architecture Blueprint" },
+          { step: 2, text: "Platform Development & API Integrations" },
+          { step: 3, text: "Quality Testing, Staging & Client Review" },
+          { step: 4, text: "Final Production Deployment & Live Handover" },
+        ],
+        priceBreakdown,
+        totalLkr: totalAmount,
+      });
+
+      await saveStoredFile({
+        folder: "proposals",
+        poNumber: proposalResult.refNumber,
+        fileName: proposalResult.fileName,
+        buffer: proposalResult.pdfBuffer,
+        contentType: "application/pdf",
+      });
+
+      await logAudit({
+        actor_id: user?.id || senderNumber,
+        actor_name: user?.full_name || (isDad ? "Dad" : "WhatsApp"),
+        action: "CREATE_PROPOSAL",
+        target_type: "PROPOSAL",
+        target_id: proposalResult.refNumber,
+        metadata: { client: clientName, total: totalAmount, ref: proposalResult.refNumber },
+        channel: "WHATSAPP",
+      });
+
+      await sendEvolutionMedia({
+        to: senderNumber,
+        mediaBuffer: proposalResult.pdfBuffer,
+        fileName: proposalResult.fileName,
+        caption: `📄 *Seranex Project Proposal*\nRef: *${proposalResult.refNumber}*\nClient: *${clientName}*\nTotal: LKR ${totalAmount.toLocaleString("en-US")}`,
+        mimeType: "application/pdf",
+      });
+
+      const reply =
+        `🚀 *Seranex Proposal Generated!*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *Ref:* ${proposalResult.refNumber}\n` +
+        `• *Client:* ${clientName}\n` +
+        `• *Project:* ${projectTitle}\n` +
+        `• *Total Price:* LKR ${totalAmount.toLocaleString("en-US")}\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `PDF proposal sent directly above!`;
+
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply, sentMedia: true };
+    }
+
+    // A4. Seranex Receipt via AI
+    if (aiResult.action === "SERANEX_RECEIPT") {
+      const p = aiResult.params;
+      const clientName = p.clientName || p.customer || "Valued Client";
+      const totalAmount = p.totalLkr || 50000;
+      const projectTitle = p.projectTitle || "Payment Acknowledgment";
+
+      const receiptResult = await generateSeranexProposalPdf({
+        clientName,
+        documentTitle: "OFFICIAL RECEIPT",
+        projectGoal: `Official receipt for payment received from ${clientName}.`,
+        whatWeWillBuild: [
+          {
+            code: "R",
+            title: "Payment Received",
+            description: `Payment for ${projectTitle}`,
+            bullets: [
+              `Client: ${clientName}`,
+              `Amount Received: LKR ${totalAmount.toLocaleString("en-US")}`,
+              `Status: PAID IN FULL ✅`,
+            ],
+          },
+        ],
+        projectSteps: [
+          { step: 1, text: "Payment received & verified" },
+          { step: 2, text: "Official receipt dispatched" },
+        ],
+        priceBreakdown: [
+          {
+            service: projectTitle,
+            description: "Payment Received",
+            amount_lkr: totalAmount,
+          },
+        ],
+        totalLkr: totalAmount,
+      });
+
+      await sendEvolutionMedia({
+        to: senderNumber,
+        mediaBuffer: receiptResult.pdfBuffer,
+        fileName: `Receipt_${receiptResult.refNumber}.pdf`,
+        caption: `🧾 *Official Receipt* — ${clientName} | LKR ${totalAmount.toLocaleString("en-US")}`,
+        mimeType: "application/pdf",
+      });
+
+      const reply = `🧾 *Official Receipt Dispatched!*\nClient: *${clientName}* | Amount: *LKR ${totalAmount.toLocaleString("en-US")}*`;
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply, sentMedia: true };
+    }
+
+    // A5. Seranex IT Invoice via AI
+    if (aiResult.action === "SERANEX_INVOICE") {
+      const p = aiResult.params;
+      const clientName = p.clientName || p.customer || "Valued Client";
+      const clientCompany = p.clientCompany || clientName;
+      const totalAmount = p.totalLkr || 75000;
+      const currency = (p.currency as "LKR" | "USD") || "LKR";
+
+      const items = p.itemsList && p.itemsList.length > 0
+        ? p.itemsList.map((it) => ({
+            description: it.description,
+            quantity: it.quantity || 1,
+            unitPrice: it.amount,
+            amount: it.amount * (it.quantity || 1),
+          }))
+        : [
+            {
+              description: p.projectTitle || "AI Platform Engineering & Cloud Integration",
+              quantity: 1,
+              unitPrice: totalAmount,
+              amount: totalAmount,
+            },
+          ];
+
+      const invResult = await generateSeranexInvoicePdf({
+        clientName,
+        clientCompany,
+        clientEmail: p.clientEmail || undefined,
+        currency,
+        items,
+        total: totalAmount,
+      });
+
+      await sendEvolutionMedia({
+        to: senderNumber,
+        mediaBuffer: invResult.pdfBuffer,
+        fileName: invResult.fileName,
+        caption: `🧾 *Seranex IT Invoice* — No: ${invResult.invoiceNo} | ${currency} ${totalAmount.toLocaleString("en-US")}`,
+        mimeType: "application/pdf",
+      });
+
+      const reply =
+        `🧾 *Seranex Invoice Generated!*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *Invoice No:* ${invResult.invoiceNo}\n` +
+        `• *Client:* ${clientName}\n` +
+        `• *Amount:* ${currency} ${totalAmount.toLocaleString("en-US")}\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `Invoice PDF sent directly above!`;
+
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply, sentMedia: true };
+    }
+
+    // A6. Chithila Direct Transport Hire Invoice via AI
+    if (aiResult.action === "CHITHILA_INVOICE") {
+      const p = aiResult.params;
+      const customerName = p.customer || p.clientName || "MAS Holdings";
+      const vehicleNo = p.vehicleNumber || "WP PP - 8993";
+      const vehicleType = p.vehicleType || "Container 40 ft";
+      const startingPoint = p.startingPoint || "BIA";
+      const destination = p.destination || "Biyagama";
+      const totalAmount = p.totalLkr || 45000;
+
+      const chithilaInvResult = await generateChithilaTransportInvoicePdf({
+        customerName,
+        vehicleNo,
+        vehicleType,
+        startingPoint,
+        destination,
+        driverName: p.driverName || undefined,
+        totalLkr: totalAmount,
+      });
+
+      await sendEvolutionMedia({
+        to: senderNumber,
+        mediaBuffer: chithilaInvResult.pdfBuffer,
+        fileName: chithilaInvResult.fileName,
+        caption: `🚚 *Chithila Transport Invoice* — ${customerName} | LKR ${totalAmount.toLocaleString("en-US")}`,
+        mimeType: "application/pdf",
+      });
+
+      const reply =
+        `🚚 *Chithila Transport Invoice Generated!*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *Invoice No:* ${chithilaInvResult.invoiceNo}\n` +
+        `• *Customer:* ${customerName}\n` +
+        `• *Route:* ${startingPoint} ➔ ${destination}\n` +
+        `• *Vehicle:* ${vehicleNo}\n` +
+        `• *Total:* LKR ${totalAmount.toLocaleString("en-US")}\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `Invoice PDF sent directly above!`;
+
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply, sentMedia: true };
     }
 
     // B. Add PO via AI
@@ -1355,19 +1697,32 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     }
 
     if (aiResult.action === "EXPENSE_LOG") {
-      const expenseItem = {
-        type: "EXPENSE" as const,
-        title: aiResult.params.expenseCategory || text,
-        amount: aiResult.params.expenseAmount || null,
-      };
-      const dumpReply = await processBrainDump({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        items: [expenseItem],
+      const amount = Math.abs(Number(aiResult.params.expenseAmount) || 0);
+      const { member: autoMember, category: autoCategory, description: autoDesc } = detectFamilyMemberAndCategory(text);
+      const member = (aiResult.params.expenseMember || autoMember) as FamilyMember;
+      const category = aiResult.params.expenseCategory || autoCategory || "General";
+      const description = aiResult.params.expenseTitle || autoDesc || text;
+
+      const expenseRecord = await createFamilyExpense({
+        ownerId: senderNumber,
+        member,
+        amount: amount > 0 ? amount : 0,
+        category,
+        description,
       });
-      await sendAssistantReply(dumpReply);
-      return { handled: true, replyText: dumpReply };
+
+      const summary = await getFamilyExpenseMonthlySummary();
+      const expenseReply = await formatFamilyExpenseLoggedReply(expenseRecord, summary);
+      await sendAssistantReply(expenseReply);
+      return { handled: true, replyText: expenseReply };
+    }
+
+    if (aiResult.action === "EXPENSE_SUMMARY") {
+      const memberFilter = (aiResult.params.expenseMember || "ALL") as FamilyMember | "ALL";
+      const period = (aiResult.params.expensePeriod || "THIS_MONTH") as "TODAY" | "THIS_MONTH" | "LAST_MONTH";
+      const summaryReply = await formatFamilyExpenseSummaryReply(memberFilter, period);
+      await sendAssistantReply(summaryReply);
+      return { handled: true, replyText: summaryReply };
     }
 
     if (aiResult.action === "UNPAID_SUMMARY") {
@@ -1469,10 +1824,186 @@ export function generateFriendlyAssistantResponse(text: string, senderName?: str
 }
 
 /**
+ * Detects family member and category from text for Home & Family Financial Manager
+ */
+export function detectFamilyMemberAndCategory(rawText: string): {
+  member: FamilyMember;
+  category: string;
+  description: string;
+  amount: number;
+} {
+  const clean = rawText.trim();
+  const lower = clean.toLowerCase();
+
+  // 1. Detect Member (MOM, DAD, HOME, ME)
+  let member: FamilyMember = "ME";
+  if (/\b(amma|ammata|ammage|mom|mother|අම්මා|අම්මට|අම්මගේ)\b/i.test(lower)) {
+    member = "MOM";
+  } else if (/\b(thaththa|thaththata|thaththage|dad|father|lorry|තාත්තා|තාත්තට|තාත්තගේ)\b/i.test(lower)) {
+    member = "DAD";
+  } else if (/\b(gedara|gedarata|current|water|electricity|wifi|dialog|slt|peotv|ceb|waterboard|bill|gas|house|ගෙදර|කරන්ට්|වතුර|බිල්)\b/i.test(lower)) {
+    member = "HOME";
+  }
+
+  // 2. Detect Category
+  let category = "General";
+  if (/\b(beheth|medicine|pharmacy|clinic|doctor|hospital|tablet|panadol|syrup|test|channelling)\b/i.test(lower)) {
+    category = "Medical & Health";
+  } else if (/\b(current|electricity|water|wifi|dialog|slt|ceb|waterboard|bill|reload|recharge|gas|peotv)\b/i.test(lower)) {
+    category = "Utilities & Bills";
+  } else if (/\b(kade|keells|cargills|badu|vegetable|pol|rice|groceries|supermarket|fish|chicken|piti)\b/i.test(lower)) {
+    category = "Groceries & House";
+  } else if (/\b(diesel|petrol|fuel|thela?|oil|service|repair|tyre|wash|grease)\b/i.test(lower)) {
+    category = "Fuel & Vehicle";
+  } else if (/\b(lunch|dinner|breakfast|tea|bath|kema|food|snack|restaurant|hotel|bites|bakery|shorties)\b/i.test(lower)) {
+    category = "Food & Dining";
+  } else if (/\b(class|fees|tuition|books|stationery|exam|course|clz)\b/i.test(lower)) {
+    category = "Education";
+  } else if (/\b(shirt|tshirt|shoes|clothes|gym|salon|haircut|shopping|pant|dress)\b/i.test(lower)) {
+    category = "Personal & Shopping";
+  }
+
+  // 3. Extract Amount
+  const amtMatch = clean.match(/(?:rs\.?|lkr)?\s*([0-9]{2,3}(?:,[0-9]{3})*|[0-9]{2,7})(?:\.\d{2})?\b/i);
+  let amount = 0;
+  if (amtMatch) {
+    amount = parseFloat(amtMatch[1].replace(/,/g, "")) || 0;
+  }
+
+  // 4. Description
+  const description =
+    clean
+      .replace(/(?:rs\.?|lkr)\s*([0-9,]+)/i, "")
+      .replace(/\b[0-9,]{3,}\b/, "")
+      .replace(/\s+/g, " ")
+      .trim() || clean;
+
+  return { member, category, description, amount };
+}
+
+export function formatFamilyMemberLabel(member: FamilyMember): string {
+  switch (member) {
+    case "MOM":
+      return "👩 Amma (Mom)";
+    case "DAD":
+      return "👨 Thaththa (Dad)";
+    case "HOME":
+      return "🏡 Home & Utilities";
+    case "ME":
+      return "🧑 Chithila (Me)";
+    default:
+      return "📦 Other";
+  }
+}
+
+export async function formatFamilyExpenseLoggedReply(
+  expense: FamilyExpenseRecord,
+  summary: any
+): Promise<string> {
+  const memberLabel = formatFamilyMemberLabel(expense.member);
+  const memberTotal = summary.byMember[expense.member] || expense.amount;
+  const householdTotal = summary.totalAmount || expense.amount;
+
+  return (
+    `💳 *Family Expense Logged!*\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `👤 *For:* ${memberLabel}\n` +
+    `🏷️ *Category:* ${expense.category}\n` +
+    `📝 *Item:* ${expense.description}\n` +
+    `💵 *Amount:* RS ${expense.amount.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `📊 *${memberLabel.split(" ")[1] || "Member"}'s Spend (${summary.monthName}):* RS ${memberTotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+    `🏠 *Total Home Spend (${summary.monthName}):* RS ${householdTotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n\n` +
+    `_Reply "expenses" anytime to see the full family monthly report._`
+  );
+}
+
+export async function formatFamilyExpenseSummaryReply(
+  memberFilter?: FamilyMember | "ALL",
+  period: "TODAY" | "THIS_MONTH" | "LAST_MONTH" = "THIS_MONTH"
+): Promise<string> {
+  if (period === "TODAY") {
+    const daily = await getFamilyExpenseDailySummary();
+    let reply =
+      `🏠 *Today's Family Expenses* (${daily.date})\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `💰 *Total Today:* RS ${daily.total.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n\n` +
+      `👥 *By Member:*\n` +
+      `• 🧑 Me: RS ${daily.byMember.ME.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+      `• 👩 Amma: RS ${daily.byMember.MOM.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+      `• 👨 Thaththa: RS ${daily.byMember.DAD.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+      `• 🏡 Home: RS ${daily.byMember.HOME.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n\n`;
+
+    if (daily.items.length) {
+      reply +=
+        `📝 *Entries Today:*\n` +
+        daily.items
+          .map((i) => `• ${formatFamilyMemberLabel(i.member).slice(0, 2)} ${i.description}: RS ${i.amount.toLocaleString("en-US")}`)
+          .join("\n");
+    } else {
+      reply += `_No expenses logged yet today._`;
+    }
+    return reply;
+  }
+
+  const summary = await getFamilyExpenseMonthlySummary({ member: memberFilter });
+
+  let reply =
+    `🏠 *Family Financial Overview*\n` +
+    `📅 *${summary.monthName} ${summary.year}*\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `💰 *Total Household Spend:* RS ${summary.totalAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n\n` +
+    `👥 *Breakdown by Family Member:*\n` +
+    `• 🧑 *Me (Chithila):* RS ${summary.byMember.ME.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+    `• 👩 *Amma (Mom):* RS ${summary.byMember.MOM.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+    `• 👨 *Thaththa (Dad):* RS ${summary.byMember.DAD.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+    `• 🏡 *Home & Utilities:* RS ${summary.byMember.HOME.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n\n`;
+
+  const topCategories = Object.entries(summary.byCategory)
+    .sort(([, a], [, b]) => b - a)
+    .slice(0, 5);
+
+  if (topCategories.length) {
+    reply +=
+      `📂 *Top Spending Categories:*\n` +
+      topCategories.map(([cat, amt]) => `• ${cat}: RS ${amt.toLocaleString("en-US", { minimumFractionDigits: 2 })}`).join("\n") +
+      `\n\n`;
+  }
+
+  if (summary.recentExpenses.length) {
+    reply +=
+      `📝 *Recent Expenses:*\n` +
+      summary.recentExpenses
+        .slice(0, 5)
+        .map(
+          (e) =>
+            `• ${e.expense_date.slice(5)}: ${formatFamilyMemberLabel(e.member).slice(0, 2)} ${e.description} (RS ${e.amount.toLocaleString("en-US")})`
+        )
+        .join("\n") +
+      `\n\n`;
+  }
+
+  reply += `💡 _Tip: You can log an expense anytime, e.g. "Ammata beheth 4500", "Current bill 12500", "Kade giya 3200"._`;
+  return reply;
+}
+
+/**
  * Handles PO, Ref, Unpaid, and Summary lookups
  */
 async function processGeneralTransportQuery(text: string): Promise<string | null> {
   const q = text.trim().toLowerCase();
+
+  // Fast direct Home & Family expenses summary command
+  if (
+    q === "expenses" ||
+    q === "expense" ||
+    q === "viyadam" ||
+    q === "expenses summary" ||
+    q === "viyadam summary" ||
+    q === "family expenses"
+  ) {
+    return await formatFamilyExpenseSummaryReply("ALL", "THIS_MONTH");
+  }
 
   // 1. Explicit Help query
   if (q === "help" || q === "menu" || q === "commands" || q === "?") {
@@ -1563,14 +2094,30 @@ async function processGeneralTransportQuery(text: string): Promise<string | null
     );
   }
 
-  // 4. PO lookup
-  const poMatch = q.match(/(?:po|po\s*#)?[^\d]*([0-9]{8,12})/i);
-  if (poMatch) {
-    const poNum = poMatch[1];
+  // 4. PO lookup (e.g. "po 6530010449", "po# 6530010449", or standalone 10-digit PO number)
+  let poNum: string | null = null;
+  let isExplicitPo = false;
+  const explicitPoMatch = q.match(/\b(?:po|po\s*#|p\.o\.?|purchase\s*order)\s*[:=\-#]?\s*([0-9]{6,12})\b/i);
+  if (explicitPoMatch) {
+    poNum = explicitPoMatch[1];
+    isExplicitPo = true;
+  } else {
+    const rawTrim = q.trim();
+    // Standalone 8-12 digit number that is NOT a Sri Lankan phone number (07x, 011x, 94x) or NIC
+    if (/^[0-9]{8,12}$/.test(rawTrim) && !rawTrim.startsWith("07") && !rawTrim.startsWith("011") && !rawTrim.startsWith("94")) {
+      poNum = rawTrim;
+    }
+  }
+
+  if (poNum) {
     const po = allPos.find((p) => p.po_number === poNum || p.po_number.includes(poNum));
 
     if (!po) {
-      return `❌ No PO found for *${poNum}*.`;
+      if (isExplicitPo) {
+        return `❌ No PO found for *${poNum}*.`;
+      }
+      // If not explicitly requested as PO, don't block other handlers (e.g. phone numbers, amounts)
+      return null;
     }
 
     const amt = Number(po.invoice_amount) || 0;

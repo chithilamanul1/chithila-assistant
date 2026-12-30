@@ -571,6 +571,21 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
         `CREATE INDEX IF NOT EXISTS idx_airforce_passes_date ON airforce_passes (visit_date DESC)`,
         `CREATE INDEX IF NOT EXISTS idx_airforce_passes_vehicle ON airforce_passes (vehicle_number)`,
 
+        // --- Sri Lanka Air Force Saved Driver Profiles (Memorae Driver Memory) ---
+        `CREATE TABLE IF NOT EXISTS airforce_driver_profiles (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          driver_name TEXT NOT NULL,
+          nickname TEXT NOT NULL,
+          driver_id_card TEXT NOT NULL,
+          driver_phone TEXT,
+          default_vehicle TEXT,
+          notes TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_airforce_driver_nickname ON airforce_driver_profiles (LOWER(nickname))`,
+        `CREATE INDEX IF NOT EXISTS idx_airforce_driver_name ON airforce_driver_profiles (LOWER(driver_name))`,
+
         // --- Immutable Audit Logs (PDPA & Operations) ---
         `CREATE TABLE IF NOT EXISTS audit_logs (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -706,7 +721,23 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
           priority TEXT NOT NULL DEFAULT 'MEDIUM',
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )`
+        )`,
+
+        // --- Home & Family Financial Manager ---
+        `CREATE TABLE IF NOT EXISTS family_expenses (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_id TEXT NOT NULL DEFAULT 'SYSTEM',
+          member VARCHAR(32) NOT NULL DEFAULT 'ME',
+          amount NUMERIC(12, 2) NOT NULL,
+          category VARCHAR(120) NOT NULL DEFAULT 'General',
+          description TEXT NOT NULL,
+          expense_date DATE NOT NULL DEFAULT CURRENT_DATE,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_family_expenses_member ON family_expenses (member)`,
+        `CREATE INDEX IF NOT EXISTS idx_family_expenses_date ON family_expenses (expense_date)`,
+        `CREATE INDEX IF NOT EXISTS idx_family_expenses_category ON family_expenses (category)`
       ];
 
       for (const stmt of statements) {

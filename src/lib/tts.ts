@@ -52,10 +52,9 @@ export async function prepareSpokenScriptForVoiceNote(
         ? "You are creating a natural spoken audio script for a WhatsApp voice note response from a friendly personal assistant.\n" +
           "Convert this written text into a short, warm, natural 1-2 sentence spoken message in English.\n" +
           "Never read bullet points, IDs, or 'reply with a number'. Keep it under 25 words. Output ONLY the spoken text."
-        : "You are creating a natural spoken audio script for a WhatsApp voice note response from a friendly Sri Lankan assistant.\n" +
-          "Convert this written text into a short, warm, natural 1-2 sentence spoken message in colloquial Sri Lankan Sinhala script (e.g. 'ඔන්න මම පාස් එක හැදුවා...').\n" +
-          "If the input is Singlish or English, translate the core meaning into natural Sinhala script so Google Sinhala TTS reads it with a real human Sri Lankan accent.\n" +
-          "Never read bullet points, codes, or 'reply with a number'. Keep it under 25 words. Output ONLY the Sinhala script.";
+        : "You are creating a natural spoken audio script for a WhatsApp voice note response from a friendly Sri Lankan assistant and close buddy.\n" +
+          "Convert this written text into a short, warm, natural 1-2 sentence spoken message in colloquial spoken Sri Lankan Sinhala script (e.g. 'හරි මචං, මම ඒ වියදම සේව් කරගත්තා.', 'ඔන්න පාස් එක රෙඩි කරලා දැම්මා මචං.', 'අම්මගේ වියදම් ටික මම අප්ඩේට් කරා.').\n" +
+          "Use natural conversational words like 'මචං', 'හරි', 'ඔන්න', 'කරලා තියෙන්නේ'. Never sound robotic, bookish or formal. Never read codes, bullet points, or IDs. Keep it under 22 words. Output ONLY the Sinhala Unicode script.";
 
       const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",

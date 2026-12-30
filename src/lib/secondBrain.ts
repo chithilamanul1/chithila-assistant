@@ -11,6 +11,7 @@ import {
   listUsers,
   searchMemories,
   updateReminderStatus,
+  getFamilyExpenseMonthlySummary,
 } from "./db";
 import { sendCriticalSms } from "./smsGateway";
 import { sendEvolutionWhatsApp } from "./evolution";
@@ -198,20 +199,29 @@ export function parseSecondBrainIntent(text: string): IntentParseResult {
     };
   }
 
-  // 3. Recall Fact: "what price did we give Nimal?", "recall domain", "recall Nimal", "mathakada", "mokakda"
+  // 3. Recall Fact: "what price did we give Nimal?", "recall domain", "recall Nimal", "mathakada", "mokakda", "ammage phone number eka kiyapan"
   if (
     lower.startsWith("recall ") ||
     lower.startsWith("what is ") ||
     lower.startsWith("what did ") ||
     lower.startsWith("what price ") ||
+    lower.startsWith("where is ") ||
+    lower.startsWith("who is ") ||
     lower.includes("price did we give") ||
     lower.startsWith("mathakada") ||
     lower.startsWith("mokakda") ||
+    lower.endsWith(" kiyapan") ||
+    lower.endsWith(" kiyanna") ||
+    lower.endsWith(" kiyapanko") ||
+    lower.includes("phone number") ||
+    lower.includes("phone numbr") ||
+    lower.includes("nic number") ||
     lower.startsWith("මතකද") ||
     lower.startsWith("මොකක්ද")
   ) {
     const query = clean
-      .replace(/^(?:recall|what\s+is|what\s+did|what\s+price|mathakada|mokakda|මතකද|මොකක්ද)\s*/i, "")
+      .replace(/^(?:recall|what\s+is|what\s+did|what\s+price|where\s+is|who\s+is|mathakada|mokakda|මතකද|මොකක්ද)\s*/i, "")
+      .replace(/(?:\s+kiyapan|\s+kiyanna|\s+kiyapanko|\s+mokakda)$/i, "")
       .replace(/\?+$/, "")
       .trim();
     return {
@@ -459,6 +469,17 @@ export async function executeSecondBrainCommand(params: {
     if (weekTasks.length) {
       reply += `📅 *This Week:* ${weekTasks.map((t) => t.title).join(", ")}\n\n`;
     }
+
+    // E. Home & Family Financial Snapshot
+    try {
+      const expSummary = await getFamilyExpenseMonthlySummary();
+      if (expSummary.totalAmount > 0) {
+        reply +=
+          `💰 *Family Finance (${expSummary.monthName}):*\n` +
+          `• Total spent: RS ${expSummary.totalAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+          `• 👩 Amma: RS ${expSummary.byMember.MOM.toLocaleString("en-US")} | 🏡 Home: RS ${expSummary.byMember.HOME.toLocaleString("en-US")} | 🧑 Me: RS ${expSummary.byMember.ME.toLocaleString("en-US")}\n\n`;
+      }
+    } catch {}
 
     if (!todayTasks.length && !pendingReminders.length && !activeListItems.length) {
       reply += `🎉 *All clear!* No pending tasks or reminders for today.\n\n`;

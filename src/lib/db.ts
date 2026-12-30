@@ -5,6 +5,7 @@ import { getMongoDb } from "./mongo";
 import { getPgPool, markPgUnavailable } from "./pg";
 import { getSupabaseAdmin } from "./supabase";
 import type {
+  AirforceDriverProfile,
   AirforcePassRecord,
   AuditChannel,
   AuditLogRecord,
@@ -40,6 +41,9 @@ import type {
   UserTaskRecord,
   KanbanColumnStatus,
   TaskPriority,
+  FamilyMember,
+  FamilyExpenseRecord,
+  FamilyExpenseMonthlySummary,
 } from "./types";
 
 interface LocalStore {
@@ -55,6 +59,7 @@ interface LocalStore {
   client_profiles?: ClientProfile[];
   driver_batta_logs?: DriverBattaRecord[];
   airforce_passes?: AirforcePassRecord[];
+  airforce_driver_profiles?: AirforceDriverProfile[];
   audit_logs?: AuditLogRecord[];
   wa_messages?: WaMessageRecord[];
   pending_actions?: PendingActionRecord[];
@@ -64,6 +69,7 @@ interface LocalStore {
   user_lists?: UserListRecord[];
   user_tasks?: UserTaskRecord[];
   task_boards?: TaskBoardRecord[];
+  family_expenses?: FamilyExpenseRecord[];
 }
 
 export const DEFAULT_CLIENT_PROFILES: ClientProfile[] = [
@@ -208,6 +214,7 @@ async function readLocalStore(): Promise<LocalStore> {
           : DEFAULT_CLIENT_PROFILES,
       driver_batta_logs: parsed.driver_batta_logs || [],
       airforce_passes: parsed.airforce_passes || [],
+      airforce_driver_profiles: parsed.airforce_driver_profiles || [],
       audit_logs: parsed.audit_logs || [],
       wa_messages: parsed.wa_messages || [],
       pending_actions: parsed.pending_actions || [],
@@ -217,6 +224,7 @@ async function readLocalStore(): Promise<LocalStore> {
       user_lists: parsed.user_lists || [],
       user_tasks: parsed.user_tasks || [],
       task_boards: parsed.task_boards || [],
+      family_expenses: parsed.family_expenses || [],
     };
   } catch {
     return {
@@ -232,6 +240,7 @@ async function readLocalStore(): Promise<LocalStore> {
       client_profiles: DEFAULT_CLIENT_PROFILES,
       driver_batta_logs: [],
       airforce_passes: [],
+      airforce_driver_profiles: [],
       audit_logs: [],
       wa_messages: [],
       pending_actions: [],
@@ -241,6 +250,7 @@ async function readLocalStore(): Promise<LocalStore> {
       user_lists: [],
       user_tasks: [],
       task_boards: [],
+      family_expenses: [],
     };
   }
 }
@@ -3815,6 +3825,175 @@ export async function updateAirforcePassStatus(
   return updated;
 }
 
+// --- AIR FORCE DRIVER PROFILES (DRIVER MEMORY) ---
+
+export async function upsertAirforceDriverProfile(params: {
+  driver_name: string;
+  nickname?: string;
+  driver_id_card: string;
+  driver_phone?: string | null;
+  default_vehicle?: string | null;
+  notes?: string | null;
+}): Promise<AirforceDriverProfile> {
+  const cleanName = params.driver_name.trim();
+  const cleanNic = params.driver_id_card.trim().toUpperCase();
+  const cleanNick = (params.nickname || cleanName.split(/\s+/)[0] || cleanName).toLowerCase().trim();
+  const cleanPhone = params.driver_phone?.trim() || null;
+  const cleanVehicle = params.default_vehicle?.trim().toUpperCase() || null;
+  const now = new Date().toISOString();
+
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      const existingRes = await pg.query(
+        `SELECT * FROM airforce_driver_profiles 
+         WHERE LOWER(nickname) = $1 OR driver_id_card = $2 OR LOWER(driver_name) = $3 LIMIT 1`,
+        [cleanNick, cleanNic, cleanName.toLowerCase()]
+      );
+
+      if (existingRes.rows.length > 0) {
+        const id = existingRes.rows[0].id;
+        const res = await pg.query(
+          `UPDATE airforce_driver_profiles SET
+            driver_name = $1,
+            nickname = $2,
+            driver_id_card = $3,
+            driver_phone = COALESCE($4, driver_phone),
+            default_vehicle = COALESCE($5, default_vehicle),
+            notes = COALESCE($6, notes),
+            updated_at = NOW()
+          WHERE id = $7 RETURNING *`,
+          [cleanName, cleanNick, cleanNic, cleanPhone, cleanVehicle, params.notes || null, id]
+        );
+        return {
+          ...res.rows[0],
+          created_at: new Date(res.rows[0].created_at).toISOString(),
+          updated_at: new Date(res.rows[0].updated_at).toISOString(),
+        };
+      } else {
+        const res = await pg.query(
+          `INSERT INTO airforce_driver_profiles (driver_name, nickname, driver_id_card, driver_phone, default_vehicle, notes, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW()) RETURNING *`,
+          [cleanName, cleanNick, cleanNic, cleanPhone, cleanVehicle, params.notes || null]
+        );
+        return {
+          ...res.rows[0],
+          created_at: new Date(res.rows[0].created_at).toISOString(),
+          updated_at: new Date(res.rows[0].updated_at).toISOString(),
+        };
+      }
+    } catch (err) {
+      console.warn("Postgres upsertAirforceDriverProfile failed, using local store:", err);
+    }
+  }
+
+  // Local fallback
+  const store = await readLocalStore();
+  store.airforce_driver_profiles = store.airforce_driver_profiles || [];
+  const existingIdx = store.airforce_driver_profiles.findIndex(
+    (p) =>
+      p.nickname.toLowerCase() === cleanNick ||
+      p.driver_id_card.toUpperCase() === cleanNic ||
+      p.driver_name.toLowerCase() === cleanName.toLowerCase()
+  );
+
+  let record: AirforceDriverProfile;
+  if (existingIdx >= 0) {
+    const prev = store.airforce_driver_profiles[existingIdx];
+    record = {
+      ...prev,
+      driver_name: cleanName,
+      nickname: cleanNick,
+      driver_id_card: cleanNic,
+      driver_phone: cleanPhone || prev.driver_phone,
+      default_vehicle: cleanVehicle || prev.default_vehicle,
+      notes: params.notes ?? prev.notes,
+      updated_at: now,
+    };
+    await mutateLocalStore((s) => {
+      s.airforce_driver_profiles = s.airforce_driver_profiles || [];
+      s.airforce_driver_profiles[existingIdx] = record;
+    });
+  } else {
+    record = {
+      id: crypto.randomUUID(),
+      driver_name: cleanName,
+      nickname: cleanNick,
+      driver_id_card: cleanNic,
+      driver_phone: cleanPhone,
+      default_vehicle: cleanVehicle,
+      notes: params.notes || null,
+      created_at: now,
+      updated_at: now,
+    };
+    await mutateLocalStore((s) => {
+      s.airforce_driver_profiles = s.airforce_driver_profiles || [];
+      s.airforce_driver_profiles.unshift(record);
+    });
+  }
+
+  return record;
+}
+
+export async function findAirforceDriverProfile(search: string): Promise<AirforceDriverProfile | null> {
+  const query = search.toLowerCase().trim();
+  if (!query) return null;
+
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      const res = await pg.query(
+        `SELECT * FROM airforce_driver_profiles
+         WHERE LOWER(nickname) = $1
+            OR LOWER(driver_name) LIKE $2
+            OR driver_id_card = $3
+         ORDER BY updated_at DESC LIMIT 1`,
+        [query, `%${query}%`, query.toUpperCase()]
+      );
+      if (res.rows.length > 0) {
+        const row = res.rows[0];
+        return {
+          ...row,
+          created_at: new Date(row.created_at).toISOString(),
+          updated_at: new Date(row.updated_at).toISOString(),
+        };
+      }
+    } catch (err) {
+      console.warn("Postgres findAirforceDriverProfile failed, using local store:", err);
+    }
+  }
+
+  const store = await readLocalStore();
+  const profiles = store.airforce_driver_profiles || [];
+  return (
+    profiles.find(
+      (p) =>
+        p.nickname.toLowerCase() === query ||
+        p.driver_name.toLowerCase().includes(query) ||
+        p.driver_id_card.toUpperCase() === query.toUpperCase()
+    ) || null
+  );
+}
+
+export async function listAirforceDriverProfiles(): Promise<AirforceDriverProfile[]> {
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      const res = await pg.query(`SELECT * FROM airforce_driver_profiles ORDER BY driver_name ASC`);
+      return res.rows.map((row) => ({
+        ...row,
+        created_at: new Date(row.created_at).toISOString(),
+        updated_at: new Date(row.updated_at).toISOString(),
+      }));
+    } catch (err) {
+      console.warn("Postgres listAirforceDriverProfiles failed, using local store:", err);
+    }
+  }
+
+  const store = await readLocalStore();
+  return store.airforce_driver_profiles || [];
+}
+
 export async function logAudit(
   entry: Omit<AuditLogRecord, "id" | "created_at">
 ): Promise<AuditLogRecord> {
@@ -4476,4 +4655,220 @@ export async function updateTaskColumn(taskId: string, columnStatus: KanbanColum
       task.updated_at = new Date().toISOString();
     }
   });
+}
+
+// ============================================================================
+// Home & Family Financial Manager: Multi-Member Expenses & Monthly Summaries
+// ============================================================================
+
+export async function createFamilyExpense(params: {
+  ownerId?: string;
+  member: FamilyMember;
+  amount: number;
+  category: string;
+  description: string;
+  expenseDate?: string;
+}): Promise<FamilyExpenseRecord> {
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const todayStr = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" }).format(new Date());
+  const expenseDate = params.expenseDate || todayStr;
+
+  const record: FamilyExpenseRecord = {
+    id,
+    owner_id: params.ownerId || "SYSTEM",
+    member: params.member,
+    amount: Math.abs(Number(params.amount) || 0),
+    category: params.category?.trim() || "General",
+    description: params.description?.trim() || "Expense",
+    expense_date: expenseDate,
+    created_at: now,
+    updated_at: now,
+  };
+
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      await pg.query(
+        `INSERT INTO family_expenses (
+          id, owner_id, member, amount, category, description, expense_date, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [
+          record.id,
+          record.owner_id,
+          record.member,
+          record.amount,
+          record.category,
+          record.description,
+          record.expense_date,
+          record.created_at,
+          record.updated_at,
+        ]
+      );
+    } catch (err) {
+      console.warn("[Postgres createFamilyExpense error]", err);
+    }
+  }
+
+  await mutateLocalStore((store) => {
+    store.family_expenses = store.family_expenses || [];
+    store.family_expenses.unshift(record);
+  });
+
+  return record;
+}
+
+export async function listFamilyExpenses(params?: {
+  ownerId?: string;
+  member?: FamilyMember | "ALL";
+  month?: string; // YYYY-MM
+  limit?: number;
+}): Promise<FamilyExpenseRecord[]> {
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      let query = `SELECT * FROM family_expenses WHERE 1=1`;
+      const args: any[] = [];
+
+      if (params?.member && params.member !== "ALL") {
+        args.push(params.member);
+        query += ` AND member = $${args.length}`;
+      }
+
+      if (params?.month) {
+        args.push(`${params.month}%`);
+        query += ` AND expense_date::text LIKE $${args.length}`;
+      }
+
+      query += ` ORDER BY expense_date DESC, created_at DESC`;
+
+      if (params?.limit) {
+        args.push(params.limit);
+        query += ` LIMIT $${args.length}`;
+      }
+
+      const res = await pg.query(query, args);
+      if (res.rows && res.rows.length > 0) {
+        return res.rows.map((r: any) => ({
+          id: r.id,
+          owner_id: r.owner_id,
+          member: r.member as FamilyMember,
+          amount: Number(r.amount) || 0,
+          category: r.category,
+          description: r.description,
+          expense_date: r.expense_date instanceof Date ? r.expense_date.toISOString().slice(0, 10) : String(r.expense_date),
+          created_at: r.created_at,
+          updated_at: r.updated_at,
+        }));
+      }
+    } catch (err) {
+      console.warn("[Postgres listFamilyExpenses fallback to local]", err);
+    }
+  }
+
+  const store = await readLocalStore();
+  let expenses = store.family_expenses || [];
+
+  if (params?.member && params.member !== "ALL") {
+    expenses = expenses.filter((e) => e.member === params.member);
+  }
+
+  if (params?.month) {
+    expenses = expenses.filter((e) => e.expense_date.startsWith(params.month!));
+  }
+
+  if (params?.limit) {
+    expenses = expenses.slice(0, params.limit);
+  }
+
+  return expenses;
+}
+
+export async function getFamilyExpenseMonthlySummary(params?: {
+  monthStr?: string; // YYYY-MM (e.g. "2026-12")
+  member?: FamilyMember | "ALL";
+}): Promise<FamilyExpenseMonthlySummary> {
+  const now = new Date();
+  const currentMonthStr = params?.monthStr || new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" }).format(now).slice(0, 7);
+  const [yearStr, monthNumStr] = currentMonthStr.split("-");
+  const year = Number(yearStr) || now.getFullYear();
+  const month = Number(monthNumStr) || now.getMonth() + 1;
+
+  const monthNames = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+  ];
+  const monthName = monthNames[month - 1] || "Current Month";
+
+  const allExpenses = await listFamilyExpenses({ month: currentMonthStr });
+
+  let totalAmount = 0;
+  const byMember: Record<FamilyMember, number> = {
+    ME: 0,
+    MOM: 0,
+    DAD: 0,
+    HOME: 0,
+    OTHER: 0,
+  };
+  const byCategory: Record<string, number> = {};
+
+  for (const exp of allExpenses) {
+    const amt = Number(exp.amount) || 0;
+    totalAmount += amt;
+
+    const m = (exp.member || "ME") as FamilyMember;
+    byMember[m] = (byMember[m] || 0) + amt;
+
+    const cat = exp.category || "General";
+    byCategory[cat] = (byCategory[cat] || 0) + amt;
+  }
+
+  const filteredRecent = params?.member && params.member !== "ALL"
+    ? allExpenses.filter((e) => e.member === params.member).slice(0, 10)
+    : allExpenses.slice(0, 10);
+
+  return {
+    year,
+    month,
+    monthName,
+    totalAmount,
+    byMember,
+    byCategory,
+    recentExpenses: filteredRecent,
+  };
+}
+
+export async function getFamilyExpenseDailySummary(dateStr?: string): Promise<{
+  date: string;
+  total: number;
+  byMember: Record<FamilyMember, number>;
+  items: FamilyExpenseRecord[];
+}> {
+  const targetDate = dateStr || new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" }).format(new Date());
+  const monthStr = targetDate.slice(0, 7);
+  const allInMonth = await listFamilyExpenses({ month: monthStr });
+  const items = allInMonth.filter((e) => e.expense_date === targetDate);
+
+  let total = 0;
+  const byMember: Record<FamilyMember, number> = {
+    ME: 0,
+    MOM: 0,
+    DAD: 0,
+    HOME: 0,
+    OTHER: 0,
+  };
+
+  for (const it of items) {
+    const amt = Number(it.amount) || 0;
+    total += amt;
+    const m = (it.member || "ME") as FamilyMember;
+    byMember[m] = (byMember[m] || 0) + amt;
+  }
+
+  return {
+    date: targetDate,
+    total,
+    byMember,
+    items,
+  };
 }
