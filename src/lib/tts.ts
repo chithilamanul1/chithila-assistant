@@ -381,9 +381,50 @@ async function synthesizeOpenRouterTTS(
 
   // Ignore non-audio-output override models like gemini-3.8-flash that return HTTP 404 on OpenRouter
   const envAudioModel = process.env.OPENROUTER_AUDIO_MODEL?.trim();
+  // 1. Dedicated OpenRouter /api/v1/audio/speech endpoint for text-to-speech models (e.g. google/gemini-3.8-flash-tts)
+  const speechModel =
+    envAudioModel && envAudioModel.includes("tts")
+      ? envAudioModel
+      : "google/gemini-3.8-flash-tts";
+  const speechVoice = (process.env.OPENROUTER_TTS_VOICE || "Aoede").trim();
+  try {
+    const speechRes = await fetch("https://openrouter.ai/api/v1/audio/speech", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${openRouterKey}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer": referer,
+        "X-Title": "Sera AI WhatsApp TTS",
+      },
+      body: JSON.stringify({
+        model: speechModel,
+        input: text,
+        voice: speechVoice,
+        response_format: "mp3",
+      }),
+      signal: AbortSignal.timeout(22000),
+    });
+
+    if (speechRes.ok) {
+      const arrayBuf = await speechRes.arrayBuffer();
+      if (arrayBuf.byteLength > 1024) {
+        const audioBuf = Buffer.from(arrayBuf);
+        console.log(
+          `[OpenRouter Speech] Generated voice note via ${speechModel} (voice=${speechVoice}, bytes=${audioBuf.length})`
+        );
+        return audioBuf;
+      }
+    } else {
+      const errTxt = await speechRes.text().catch(() => "");
+      console.warn(`[OpenRouter Speech] ${speechModel} HTTP ${speechRes.status}: ${errTxt.slice(0, 180)}`);
+    }
+  } catch (err: any) {
+    console.warn(`[OpenRouter Speech Exception] ${speechModel}:`, err?.message || String(err));
+  }
+
+  // 2. Fallback: chat/completions streaming audio models (openai/gpt-audio-mini -> openai/gpt-audio)
   const audioChatModels = [
-    envAudioModel,
-    "google/gemini-3.8-flash-tts",
+    envAudioModel && !envAudioModel.includes("tts") ? envAudioModel : undefined,
     "openai/gpt-audio-mini",
     "openai/gpt-audio",
   ].filter((m): m is string => Boolean(m));
