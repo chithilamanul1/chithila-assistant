@@ -419,37 +419,67 @@ CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
   Provide a warm, friendly, Sinhala/Singlish response as a close buddy (Memorae-style) in "replyText". NEVER return a robotic menu!
 
 - For "SAVE_DRIVER":
-  Triggered when the user registers or saves driver details (NIC, phone, vehicle, name) for future automatic recall.
-  Examples: "Dinesh ge details: NIC 199234567890, phone 0712345678, lorry 8993", "driver save karanna Dinesh, 921456789V, 0711122334", "save driver Bandara 870920326V 0775220563", "Dinesh ge wisthara save karanna".
+  Triggered when the user registers or saves driver details (NIC, phone, vehicle, name, nickname) for future automatic recall.
+  Examples:
+  - "Dinesh ge details: NIC 199234567890, phone 0712345678, lorry 8993"
+  - "driver save karanna Dinesh, 921456789V, 0711122334, lorry 8993"
+  - "aluth driver kenek Dinesh nic 199012345678 lorry 8993"
+  - "save driver Dinesh 870920326V 0775220563"
+  - "Dinesh ge wisthara save karanna"
   Extract driverName, nickname, driverNic, driverPhone, defaultVehicle.
 
 - For "CREATE_PASS":
-  Triggered when the user asks for a day pass, airforce pass, BIA pass, or security pass (e.g., "Pass for Dinesh, lorry 8993 tomorrow", "Send a pass for Dinesh from Lorry 8993", "Dinesh ta pass ekak danna heta", "airforce pass ekak hadanna bmk bandara ,2090201088285v .0775220563 , today").
+  Triggered when the user asks for a day pass, airforce pass, BIA pass, or security pass.
+  Examples:
+  - "make a pass for dinesh"
+  - "send a pass for dinesh from lorry 8993"
+  - "Pass for Dinesh, lorry 8993 tomorrow"
+  - "Dinesh ta pass ekak danna heta"
+  - "airforce pass ekak hadanna bmk bandara ,2090201088285v .0775220563 , today"
+  - "send a pass for dinesh from lorry 4239"
   CRITICAL:
-  - Extract driverName EXACTLY as specified by user (e.g. "Dinesh", "Bandara", "Sarath", "B.M.K. Bandara"). NEVER replace or hallucinate dummy names or initials like "B. M. D. K. Bandara" unless the user explicitly said Bandara!
-  - If user mentions NIC/ID (e.g. "2090201088285v", "199012345678"), extract driverNic. If omitted, set to null so the database driver profile memory can fill it.
+  - Extract driverName EXACTLY as specified by user (e.g. "Dinesh", "Bandara", "Sarath"). NEVER replace with dummy names or initials like "B. M. D. K. Bandara" unless explicitly spoken!
+  - If user mentions NIC/ID (e.g. "199012345678", "2090201088285v"), extract driverNic. If omitted, set to null (it will be auto-loaded from driver profile memory).
   - If user mentions phone, extract driverPhone. If omitted, set to null.
-  - If user mentions vehicle/lorry (e.g. "from Lorry 8993", "lorry 4239", "WP PP - 8993"), extract vehicleNumber as formatted (e.g. "WP PP - 8993" or "WP PP - 4239"). If omitted, leave null so driver profile default can fill it.
-  - visitDate: "today" or "tomorrow" or specific date.
+  - If user mentions lorry/vehicle (e.g. "from lorry 8993", "lorry 4239", "WP PP - 8993"), extract vehicleNumber. If omitted, set to null (it will be auto-loaded from driver profile memory).
+  - visitDate: "today" or "tomorrow" or specific date string.
 
 - For "ADD_PO":
   Triggered ONLY when the user explicitly asks to add or register a new transport Purchase Order (PO) to the logistics fleet dashboard.
   Examples: "add po 4521 for Hayleys", "new po 8821 lorry 8993".
-  CRITICAL: Do NOT use "ADD_PO" for project proposals, quotations, IT invoices, or receipts! A project proposal or quotation is ALWAYS "SERANEX_PROPOSAL"!
+  CRITICAL: Do NOT use "ADD_PO" for project proposals, quotations, IT invoices, or receipts!
 
 - For "SERANEX_PROPOSAL":
-  Triggered when user asks to create or generate a project proposal, quotation, scope document, or pricing plan for Seranex or any software/digital project.
-  Examples: "create a project proposal for a customer with specific pricing details", "Seranex proposal ekak hadanna client: MAS Holdings, project: AI Chatbot, price: 150000", "proposal for ABC logistics website 120,000 LKR", "project proposal for Apex Soft 200,000", "quotation ekak hadanna", "project proposal ekak".
+  Triggered when user asks to create or generate a project proposal, quotation, scope document, or pricing plan for Seranex / SereneX or any software/digital project.
+  Handles "seranex", "serenex", "sereneX", "serenx", "proposal", "quotation", "quote".
+  Examples:
+  - "sereneX eke project proposal ekak hadanna"
+  - "create a project proposal for a customer with specific pricing details"
+  - "Seranex proposal ekak hadanna client: MAS Holdings, project: AI Chatbot, price: 150000"
+  - "proposal for ABC logistics website 120,000 LKR"
+  - "project proposal for Apex Soft 200,000"
+  - "quotation ekak hadanna SereneX"
   Extract clientName, projectTitle, projectGoal, totalLkr, itemsList.
 
 - For "SERANEX_RECEIPT":
-  Triggered when user asks for a payment receipt for Seranex or any digital project.
-  Examples: "Seranex receipt ekak hadanna client: Apex Soft, amount: 50,000", "receipt for MAS 75000", "resit ekak hadanna", "official receipt for client".
+  Triggered when user asks for a payment receipt for Seranex / SereneX or any digital software project.
+  Handles "seranex", "serenex", "sereneX", "receipt", "resit".
+  Examples:
+  - "sereneX eke receipt ekak danna"
+  - "Seranex receipt ekak hadanna client: Apex Soft, amount: 50,000"
+  - "receipt for MAS 75000"
+  - "resit ekak hadanna"
+  - "official receipt for client Apex Soft"
   Extract clientName, projectTitle, totalLkr.
 
 - For "SERANEX_INVOICE":
-  Triggered when user asks for an IT / digital software invoice for Seranex.
-  Examples: "Seranex invoice client: Apex Soft, amount: 80,000", "IT invoice for Seranex client MAS 120000", "invoice for software development 95000".
+  Triggered when user asks for an IT / digital software invoice for Seranex / SereneX.
+  Handles "seranex", "serenex", "sereneX", "software invoice", "IT invoice".
+  Examples:
+  - "sereneX invoice ekak hadanna"
+  - "Seranex invoice client: Apex Soft, amount: 80,000"
+  - "IT invoice for Seranex client MAS 120000"
+  - "invoice for software development 95000"
   Extract clientName, clientCompany, clientEmail, totalLkr, currency, itemsList.
 
 - For "CHITHILA_INVOICE":
@@ -482,12 +512,25 @@ Analyze the message and classify the intent into strict JSON with the following 
   "confidence": number between 0 and 1,
   "params": {
     "driverName": string | null,
+    "nickname": string | null,
     "driverNic": string | null,
     "driverPhone": string | null,
     "vehicleNumber": string | null,
+    "defaultVehicle": string | null,
     "visitDate": string | null,
     "poNumber": string | null,
     "customer": string | null,
+    "clientName": string | null,
+    "clientCompany": string | null,
+    "clientEmail": string | null,
+    "projectTitle": string | null,
+    "projectGoal": string | null,
+    "totalLkr": number | null,
+    "currency": string | null,
+    "startingPoint": string | null,
+    "destination": string | null,
+    "vehicleType": string | null,
+    "itemsList": Array<{ description: string; amount: number; quantity?: number }> | null,
     "reminderTitle": string | null,
     "reminderDateStr": string | null,
     "isCritical": boolean | null,
@@ -497,6 +540,9 @@ Analyze the message and classify the intent into strict JSON with the following 
     "taskTitle": string | null,
     "expenseAmount": number | null,
     "expenseCategory": string | null,
+    "expenseMember": "ME" | "MOM" | "DAD" | "HOME" | "ALL" | null,
+    "expensePeriod": "TODAY" | "THIS_MONTH" | "LAST_MONTH" | null,
+    "expenseTitle": string | null,
     "replyText": string | null,
     "teamReminders": [
       {

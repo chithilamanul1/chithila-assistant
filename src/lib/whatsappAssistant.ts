@@ -697,6 +697,802 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     }
   };
 
+  // -------------------------------------------------------------
+  // FAST-PATH 1: Explicit Menu & Help
+  // -------------------------------------------------------------
+  if (lower === "help" || lower === "menu" || lower === "commands" || lower === "?") {
+    const helpMsg = generateFriendlyAssistantResponse(text, user?.full_name || (isDad ? "Dad" : "User"));
+    await sendAssistantReply(helpMsg);
+    return { handled: true, replyText: helpMsg };
+  }
+
+  // -------------------------------------------------------------
+  // FAST-PATH 2: Strict Status Queries ("passes", "unpaid")
+  // -------------------------------------------------------------
+  if (lower === "passes" || lower === "all passes" || lower === "pass history") {
+    const passesReply = await processGeneralTransportQuery("passes");
+    if (passesReply) {
+      await sendAssistantReply(passesReply);
+      return { handled: true, replyText: passesReply };
+    }
+  }
+
+  if (lower === "unpaid" || lower === "pending bills" || lower === "unbilled") {
+    const unpaidReply = await processGeneralTransportQuery("unpaid");
+    if (unpaidReply) {
+      await sendAssistantReply(unpaidReply);
+      return { handled: true, replyText: unpaidReply };
+    }
+  }
+
+  // -------------------------------------------------------------
+  // FAST-PATH 3: Strict Single-Token PO or Ref Query ("ref 19", "po 6530010449")
+  // Guards against Sri Lankan phone numbers being falsely treated as POs!
+  // -------------------------------------------------------------
+  const singleRefMatch = text.trim().match(/^(?:ref\s*#?\s*)(\d{1,4})$/i);
+  const singlePoMatch = text.trim().match(/^(?:po\s*#?\s*)([A-Za-z0-9_-]{4,20})$/i);
+  if (singleRefMatch || singlePoMatch) {
+    const poCandidate = singlePoMatch ? singlePoMatch[1] : null;
+    const isPhone =
+      poCandidate &&
+      (poCandidate.startsWith("07") ||
+        poCandidate.startsWith("011") ||
+        poCandidate.startsWith("94") ||
+        (poCandidate.length === 10 && poCandidate.startsWith("0")));
+    if (!isPhone) {
+      const qReply = await processGeneralTransportQuery(text.trim());
+      if (qReply) {
+        await sendAssistantReply(qReply);
+        return { handled: true, replyText: qReply };
+      }
+    }
+  }
+
+  // =============================================================
+  // PRIMARY INTENT ROUTER: AI MODEL AHEAD (Gemini / OpenRouter)
+  // Handles Sinhala, Singlish, English, voice notes, casual chats,
+  // passes, driver memory, Seranex suite, family finances & Memorae features.
+  // =============================================================
+  const settings = await getCompanySettings().catch(() => null);
+  let aiResult = null;
+  try {
+    aiResult = await parseAssistantBrainIntentWithAI({
+      text,
+      senderName: user?.full_name || (isDad ? "Dad" : "User"),
+      isDad,
+      model: settings?.openrouter_model,
+    });
+    console.log(`[WA AI Brain Result] Action: ${aiResult?.action}, items: ${aiResult?.items?.length}, reason: ${aiResult?.reason}`);
+  } catch (err) {
+    console.warn("[WA AI Brain Execution Exception]", err);
+  }
+
+  if (aiResult && aiResult.action !== "UNKNOWN") {
+    // A. Pass Creation via AI
+    if (aiResult.action === "CREATE_PASS") {
+      const p = aiResult.params;
+      let driverName = p.driverName?.trim() || "";
+      let driverNic = p.driverNic?.trim() || "";
+      let driverPhone = p.driverPhone?.trim() || "";
+      let vehicleNo = p.vehicleNumber?.trim() || "";
+      const visitDate = parseRelativeDate(p.visitDate || "today");
+
+      // 1. Check Driver Memory profile (airforce_driver_profiles)
+      if (driverName) {
+        const savedProfile = await findAirforceDriverProfile(driverName);
+        if (savedProfile) {
+          if (!driverNic) driverNic = savedProfile.driver_id_card;
+          if (!driverPhone && savedProfile.driver_phone) driverPhone = savedProfile.driver_phone;
+          if (vehicleNo && savedProfile.id) {
+            upsertAirforceDriverProfile({
+              driver_name: savedProfile.driver_name || driverName,
+              nickname: savedProfile.nickname || driverName.split(/\s+/)[0],
+              driver_id_card: driverNic,
+              driver_phone: driverPhone,
+              default_vehicle: vehicleNo,
+            }).catch((err) => console.warn("[Update Driver Vehicle]", err));
+          } else if (!vehicleNo && savedProfile.default_vehicle) {
+            vehicleNo = savedProfile.default_vehicle;
+          }
+          if (savedProfile.driver_name && savedProfile.driver_name.length > driverName.length) {
+            driverName = savedProfile.driver_name;
+          }
+        }
+      }
+
+      // 2. Check portal users with role DRIVER
+      if (!driverNic || !driverPhone || !vehicleNo) {
+        const drivers = await listUsers("DRIVER");
+        const matchedDriver = driverName
+          ? drivers.find((d) => (d.full_name || d.username).toLowerCase().includes(driverName.toLowerCase()))
+          : null;
+        if (matchedDriver) {
+          if (!driverName) driverName = matchedDriver.full_name || matchedDriver.username;
+          if (!driverNic) driverNic = matchedDriver.id_card || matchedDriver.nic_number || "";
+          if (!driverPhone) driverPhone = matchedDriver.phone || "";
+          if (!vehicleNo && matchedDriver.assigned_vehicle) {
+            const rawVeh = matchedDriver.assigned_vehicle.trim();
+            vehicleNo = rawVeh.toUpperCase().startsWith("WP")
+              ? rawVeh.toUpperCase()
+              : `WP PP - ${rawVeh.replace(/\D/g, "")}`;
+          }
+        }
+      }
+
+      // 3. Sensible defaults if still unprovided
+      if (!driverName) driverName = "Driver";
+      if (!driverNic) {
+        const askNic =
+          `⚠️ Driver *${driverName}* ගේ NIC (හැඳුනුම්පත් අංකය) එක database එකේ හමු නොවුණි.\n\n` +
+          `කරුණාකර ${driverName} ගේ NIC එක ඇතුළත් කරන්න:\n` +
+          `_උදා: Pass for ${driverName}, NIC 199012345678, lorry ${vehicleNo ? vehicleNo.slice(-4) : "8993"}_\n\n` +
+          `එවිට මම මේ විස්තර ස්ථිරවම මතක තබා ගෙන pass එක එවන්නෙමි! 🚀`;
+        await sendEvolutionWhatsApp({ to: senderNumber, message: askNic });
+        return { handled: true, replyText: askNic };
+      }
+      if (!vehicleNo) vehicleNo = "WP PP - 8993";
+      if (!driverPhone) driverPhone = senderNumber;
+
+      // Auto-save or update profile for future 1-word pass creations
+      await upsertAirforceDriverProfile({
+        driver_name: driverName,
+        nickname: p.driverName?.trim() || driverName.split(/\s+/)[0] || driverName,
+        driver_id_card: driverNic,
+        driver_phone: driverPhone,
+        default_vehicle: vehicleNo,
+      }).catch((err) => console.warn("[Driver Memory Upsert Note]", err));
+
+      return handleImmediatePassGeneration({
+        senderNumber,
+        user,
+        isDad,
+        driverName,
+        driverIdCard: driverNic,
+        vehicleNumber: vehicleNo.toUpperCase(),
+        driverPhone,
+        visitDate,
+        rawText: text,
+      });
+    }
+
+    // A2. Save Driver Profile into Memory
+    if (aiResult.action === "SAVE_DRIVER") {
+      const p = aiResult.params;
+      const driverName = p.driverName || p.nickname || "Driver";
+      const nic = p.driverNic || "";
+      const phone = p.driverPhone || null;
+      let vehicle = p.defaultVehicle || p.vehicleNumber || null;
+      if (vehicle && !vehicle.toUpperCase().startsWith("WP")) {
+        const dMatch = vehicle.match(/\b(\d{4})\b/);
+        if (dMatch) vehicle = `WP PP - ${dMatch[1]}`;
+      }
+      const nickname = p.nickname || driverName.split(/\s+/)[0] || driverName;
+
+      if (!nic) {
+        const askNic = `⚠️ Driver *${driverName}* ගේ NIC (හැඳුනුම්පත් අංකය) එක සඳහන් කරන්න. (උදා: _${driverName} NIC 199012345678 phone 0712345678 lorry 8993_)`;
+        await sendEvolutionWhatsApp({ to: senderNumber, message: askNic });
+        return { handled: true, replyText: askNic };
+      }
+
+      const saved = await upsertAirforceDriverProfile({
+        driver_name: driverName,
+        nickname,
+        driver_id_card: nic,
+        driver_phone: phone,
+        default_vehicle: vehicle || "WP PP - 8993",
+        notes: `Saved via WhatsApp by ${user?.full_name || senderNumber}`,
+      });
+
+      const reply =
+        `✅ *Driver Profile Saved Successfully!*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `👤 *Driver:* ${saved.driver_name}\n` +
+        `🔖 *Nickname / Short:* ${saved.nickname}\n` +
+        `🪪 *NIC Number:* ${saved.driver_id_card}\n` +
+        `📱 *Phone:* ${saved.driver_phone || "N/A"}\n` +
+        `🚛 *Default Vehicle:* ${saved.default_vehicle || "WP PP - 8993"}\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `දැන් ඔයාට:\n` +
+        `• "_Pass for ${saved.nickname} tomorrow_"\n` +
+        `• "_Send a pass for ${saved.nickname} from lorry ${saved.default_vehicle ? saved.default_vehicle.slice(-4) : "8993"}_\n` +
+        `• "_${saved.nickname} ta pass ekak danna heta_"\n` +
+        `කියලා කෙලින්ම pass එකක් හදන්න පුළුවන්! 🚀`;
+
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply };
+    }
+
+    // A3. Seranex Project Proposal via AI
+    if (aiResult.action === "SERANEX_PROPOSAL") {
+      const p = aiResult.params;
+      const clientName = p.clientName || p.customer || "Valued Client";
+      const projectTitle = p.projectTitle || "Digital Solution Platform & AI Integration";
+      const projectGoal = p.projectGoal || `Custom software & digital engineering solution tailored for ${clientName}.`;
+      const totalAmount = p.totalLkr || 75000;
+
+      const priceBreakdown =
+        p.itemsList && p.itemsList.length > 0
+          ? p.itemsList.map((item) => ({
+              service: item.description,
+              amount_lkr: item.amount,
+            }))
+          : [
+              {
+                service: projectTitle,
+                description: "Full end-to-end development, deployment & cloud setup",
+                amount_lkr: totalAmount,
+              },
+            ];
+
+      const proposalResult = await generateSeranexProposalPdf({
+        clientName,
+        documentTitle: "PROJECT PROPOSAL",
+        projectGoal,
+        whatWeWillBuild: [
+          {
+            code: "A",
+            title: projectTitle,
+            description: projectGoal,
+            bullets: [
+              "Production-grade modern web/mobile platform",
+              "Automated workflows & instant notifications",
+              "Secure cloud hosting & responsive UX",
+            ],
+          },
+        ],
+        projectSteps: [
+          { step: 1, text: "Requirement Discovery & Architecture Blueprint" },
+          { step: 2, text: "Platform Development & API Integrations" },
+          { step: 3, text: "Quality Testing, Staging & Client Review" },
+          { step: 4, text: "Final Production Deployment & Live Handover" },
+        ],
+        priceBreakdown,
+        totalLkr: totalAmount,
+      });
+
+      await saveStoredFile({
+        folder: "proposals",
+        poNumber: proposalResult.refNumber,
+        fileName: proposalResult.fileName,
+        buffer: proposalResult.pdfBuffer,
+        contentType: "application/pdf",
+      });
+
+      await logAudit({
+        actor_id: user?.id || senderNumber,
+        actor_name: user?.full_name || (isDad ? "Dad" : "WhatsApp"),
+        action: "CREATE_PROPOSAL",
+        target_type: "PROPOSAL",
+        target_id: proposalResult.refNumber,
+        metadata: { client: clientName, total: totalAmount, ref: proposalResult.refNumber },
+        channel: "WHATSAPP",
+      });
+
+      await sendEvolutionMedia({
+        to: senderNumber,
+        mediaBuffer: proposalResult.pdfBuffer,
+        fileName: proposalResult.fileName,
+        caption: `📄 *Seranex Project Proposal*\nRef: *${proposalResult.refNumber}*\nClient: *${clientName}*\nTotal: LKR ${totalAmount.toLocaleString("en-US")}`,
+        mimeType: "application/pdf",
+      });
+
+      const reply =
+        `🚀 *Seranex Proposal Generated!*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *Ref:* ${proposalResult.refNumber}\n` +
+        `• *Client:* ${clientName}\n` +
+        `• *Project:* ${projectTitle}\n` +
+        `• *Total Price:* LKR ${totalAmount.toLocaleString("en-US")}\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `PDF proposal sent directly above!`;
+
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply, sentMedia: true };
+    }
+
+    // A4. Seranex Receipt via AI
+    if (aiResult.action === "SERANEX_RECEIPT") {
+      const p = aiResult.params;
+      const clientName = p.clientName || p.customer || "Valued Client";
+      const totalAmount = p.totalLkr || 50000;
+      const projectTitle = p.projectTitle || "Digital Software & Cloud Solution";
+
+      const receiptResult = await generateSeranexReceiptPdf({
+        clientName,
+        clientCompany: p.clientCompany || clientName,
+        clientEmail: p.clientEmail || undefined,
+        currency: (p.currency as "LKR" | "USD") || "LKR",
+        serviceDescription: `Payment received for ${projectTitle}`,
+        total: totalAmount,
+        paymentMethod: (p as any).paymentMethod || "Bank Transfer / Cash Settlement",
+      });
+
+      await sendEvolutionMedia({
+        to: senderNumber,
+        mediaBuffer: receiptResult.pdfBuffer,
+        fileName: receiptResult.fileName,
+        caption: `🧾 *Official Receipt* — No: ${receiptResult.receiptNo} | ${clientName} | LKR ${totalAmount.toLocaleString("en-US")}`,
+        mimeType: "application/pdf",
+      });
+
+      const reply =
+        `🧾 *Official Receipt Dispatched!*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *Receipt No:* ${receiptResult.receiptNo}\n` +
+        `• *Client:* ${clientName}\n` +
+        `• *Amount:* LKR ${totalAmount.toLocaleString("en-US")}\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `Official 1-Page PDF Receipt sent directly above!`;
+
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply, sentMedia: true };
+    }
+
+    // A5. Seranex IT Invoice via AI
+    if (aiResult.action === "SERANEX_INVOICE") {
+      const p = aiResult.params;
+      const clientName = p.clientName || p.customer || "Valued Client";
+      const clientCompany = p.clientCompany || clientName;
+      const totalAmount = p.totalLkr || 75000;
+      const currency = (p.currency as "LKR" | "USD") || "LKR";
+
+      const items =
+        p.itemsList && p.itemsList.length > 0
+          ? p.itemsList.map((it) => ({
+              description: it.description,
+              quantity: it.quantity || 1,
+              unitPrice: it.amount,
+              amount: it.amount * (it.quantity || 1),
+            }))
+          : [
+              {
+                description: p.projectTitle || "AI Platform Engineering & Cloud Integration",
+                quantity: 1,
+                unitPrice: totalAmount,
+                amount: totalAmount,
+              },
+            ];
+
+      const invResult = await generateSeranexInvoicePdf({
+        clientName,
+        clientCompany,
+        clientEmail: p.clientEmail || undefined,
+        currency,
+        items,
+        total: totalAmount,
+      });
+
+      await sendEvolutionMedia({
+        to: senderNumber,
+        mediaBuffer: invResult.pdfBuffer,
+        fileName: invResult.fileName,
+        caption: `🧾 *Seranex IT Invoice* — No: ${invResult.invoiceNo} | ${currency} ${totalAmount.toLocaleString("en-US")}`,
+        mimeType: "application/pdf",
+      });
+
+      const reply =
+        `🧾 *Seranex Invoice Generated!*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *Invoice No:* ${invResult.invoiceNo}\n` +
+        `• *Client:* ${clientName}\n` +
+        `• *Amount:* ${currency} ${totalAmount.toLocaleString("en-US")}\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `Invoice PDF sent directly above!`;
+
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply, sentMedia: true };
+    }
+
+    // A6. Chithila Direct Transport Hire Invoice via AI
+    if (aiResult.action === "CHITHILA_INVOICE") {
+      const p = aiResult.params;
+      const customerName = p.customer || p.clientName || "MAS Holdings";
+      const vehicleNo = p.vehicleNumber || "WP PP - 8993";
+      const vehicleType = p.vehicleType || "Container 40 ft";
+      const startingPoint = p.startingPoint || "BIA";
+      const destination = p.destination || "Biyagama";
+      const totalAmount = p.totalLkr || 45000;
+
+      const chithilaInvResult = await generateChithilaTransportInvoicePdf({
+        customerName,
+        vehicleNo,
+        vehicleType,
+        startingPoint,
+        destination,
+        driverName: p.driverName || undefined,
+        totalLkr: totalAmount,
+      });
+
+      await sendEvolutionMedia({
+        to: senderNumber,
+        mediaBuffer: chithilaInvResult.pdfBuffer,
+        fileName: chithilaInvResult.fileName,
+        caption: `🚚 *Chithila Transport Invoice* — ${customerName} | LKR ${totalAmount.toLocaleString("en-US")}`,
+        mimeType: "application/pdf",
+      });
+
+      const reply =
+        `🚚 *Chithila Transport Invoice Generated!*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *Invoice No:* ${chithilaInvResult.invoiceNo}\n` +
+        `• *Customer:* ${customerName}\n` +
+        `• *Route:* ${startingPoint} ➔ ${destination}\n` +
+        `• *Vehicle:* ${vehicleNo}\n` +
+        `• *Total:* LKR ${totalAmount.toLocaleString("en-US")}\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `Invoice PDF sent directly above!`;
+
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply, sentMedia: true };
+    }
+
+    // B. Add PO via AI
+    if (aiResult.action === "ADD_PO" && aiResult.params.poNumber) {
+      const poNum = aiResult.params.poNumber.trim();
+      const existing = await getPORequestByNumber(poNum);
+      if (existing) {
+        const alreadyMsg = `⚠️ *PO ${poNum} already exists on dashboard!*\n\nStatus: *${existing.status}* | Vehicle: *${existing.vehicle_no || "N/A"}*`;
+        await sendEvolutionWhatsApp({ to: senderNumber, message: alreadyMsg });
+        return { handled: true, replyText: alreadyMsg };
+      }
+      const vendor = (aiResult.params.customer || "HAYLEYS FREE ZONE").toUpperCase();
+      const vehicleNo = aiResult.params.vehicleNumber || "";
+
+      await createPendingAction({
+        phone: senderNumber,
+        userId: user?.id,
+        actionType: "ADD_PO",
+        payload: { poNumber: poNum, vendor, vehicleNo },
+        step: "CONFIRM",
+        expiresInMinutes: 15,
+      });
+
+      const confirmPrompt =
+        `📦 *New Purchase Order (AI Brain)*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *PO Number:* ${poNum}\n` +
+        `• *Vendor:* ${vendor}\n` +
+        `• *Vehicle:* ${vehicleNo || "Unassigned"}\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `Reply with a number:\n` +
+        `*1* — Confirm & Save PO\n` +
+        `*2* — Edit details\n` +
+        `*3* — Cancel`;
+
+      await sendEvolutionWhatsApp({ to: senderNumber, message: confirmPrompt });
+      return { handled: true, replyText: confirmPrompt };
+    }
+
+    // C. Invoice PO via AI
+    if (aiResult.action === "INVOICE_PO" && aiResult.params.poNumber) {
+      const identifier = aiResult.params.poNumber.trim();
+      const [allPos, allHires] = await Promise.all([
+        listPORequests({ includeDeleted: false }),
+        listTripHires("ALL", { includeDeleted: false }),
+      ]);
+      const bundles = buildRefLookupBundles(allPos, allHires);
+      const matchedBundle = bundles.find((b) => b.pos.some((p) => p.po_number === identifier)) || null;
+      const poRecord = matchedBundle?.pos[0] || (await getPORequestByNumber(identifier));
+
+      if (poRecord || matchedBundle) {
+        const invoiceData: InvoicePayload = matchedBundle
+          ? buildInvoicePayloadFromRefBundle(matchedBundle, settings)
+          : buildDefaultInvoicePayload({
+              po: poRecord,
+              settings,
+              suggestedRefNo: poRecord?.transport_ref_no || `H.F.Z ${identifier}`,
+            });
+
+        const totalBalance = calculateInvoiceTotalBalance(invoiceData);
+
+        await createPendingAction({
+          phone: senderNumber,
+          userId: user?.id,
+          actionType: "CREATE_INVOICE",
+          payload: {
+            poId: poRecord?.id || null,
+            poNumber: poRecord?.po_number || identifier,
+            invoiceData,
+            totalBalance,
+          },
+          step: "CONFIRM",
+          expiresInMinutes: 15,
+        });
+
+        const confirmPrompt =
+          `🧾 *Draft Invoice Preview (AI Brain)*\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `• *Invoice No:* ${invoiceData.invoice_no}\n` +
+          `• *PO Number:* ${poRecord?.po_number || identifier}\n` +
+          `• *Vehicle:* ${invoiceData.vehicle_no}\n` +
+          `• *Bill To:* ${(invoiceData.bill_to || "").split("\n")[0]}\n` +
+          `• *Amount:* LKR ${totalBalance.toLocaleString("en-US")}\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `Reply with a number:\n` +
+          `*1* — Confirm & Generate Invoice PDF\n` +
+          `*2* — Edit details\n` +
+          `*3* — Cancel`;
+
+        await sendEvolutionWhatsApp({ to: senderNumber, message: confirmPrompt });
+        return { handled: true, replyText: confirmPrompt };
+      }
+    }
+
+    // D. Second Brain Actions via AI
+    if (aiResult.action === "REMINDER") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: {
+          intent: "REMINDER",
+          data: {
+            title: aiResult.params.reminderTitle || text,
+            target: isDad ? "DAD" : "ME",
+            dateStr: parseRelativeDate(aiResult.params.reminderDateStr || "tomorrow"),
+            isCritical: Boolean(aiResult.params.isCritical),
+          },
+        },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "TEAM_REMINDERS" && aiResult.params.teamReminders) {
+      const teamReply = await executeTeamRemindersCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        items: aiResult.params.teamReminders,
+      });
+      await sendAssistantReply(teamReply);
+      return { handled: true, replyText: teamReply };
+    }
+
+    if (aiResult.action === "REMEMBER") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: {
+          intent: "REMEMBER",
+          data: { fact: aiResult.params.fact || text },
+        },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "RECALL") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: {
+          intent: "RECALL",
+          data: { query: aiResult.params.recallQuery || text },
+        },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "LIST_ADD") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: {
+          intent: "LIST_ADD",
+          data: { item: aiResult.params.listItem || text },
+        },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "LIST_VIEW") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: { intent: "LIST_VIEW" },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "LIST_CHECK") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: {
+          intent: "LIST_CHECK",
+          data: { item: aiResult.params.listItem || text },
+        },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "LIST_CLEAR") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: { intent: "LIST_CLEAR" },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "CALENDAR_SCHEDULE") {
+      const { isoString, displayString } = parseReminderTimeAndDate(
+        `${aiResult.params.calendarDate || ""} ${aiResult.params.calendarTime || ""} ${text}`
+      );
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: {
+          intent: "CALENDAR_SCHEDULE",
+          data: {
+            title: aiResult.params.calendarTitle || text,
+            dateStr: isoString,
+            displayTime: displayString,
+            location: aiResult.params.calendarLocation || null,
+          },
+        },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "MEDITATE_MODE") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: { intent: "MEDITATE_MODE" },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "TASK_ADD") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: {
+          intent: "TASK_ADD",
+          data: { title: aiResult.params.taskTitle || text },
+        },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "BRIEFING_TODAY") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: { intent: "TASK_VIEW_TODAY" },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "BRIEFING_WEEK") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: { intent: "BRIEFING_WEEK" },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "HABIT_LOG") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: {
+          intent: "HABIT_LOG",
+          data: { habitName: aiResult.params.habitName || text },
+        },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "HABIT_VIEW") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: { intent: "HABIT_VIEW" },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "AUTOPILOT_VIEW") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: { intent: "AUTOPILOT_VIEW" },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "BRAIN_DUMP" && aiResult.items && aiResult.items.length > 0) {
+      const dumpReply = await processBrainDump({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        items: aiResult.items,
+      });
+      await sendAssistantReply(dumpReply);
+      return { handled: true, replyText: dumpReply };
+    }
+
+    if (aiResult.action === "EXPENSE_LOG") {
+      const amount = Math.abs(Number(aiResult.params.expenseAmount) || 0);
+      const { member: autoMember, category: autoCategory, description: autoDesc } = detectFamilyMemberAndCategory(text);
+      const member = (aiResult.params.expenseMember || autoMember) as FamilyMember;
+      const category = aiResult.params.expenseCategory || autoCategory || "General";
+      const description = aiResult.params.expenseTitle || autoDesc || text;
+
+      const expenseRecord = await createFamilyExpense({
+        ownerId: senderNumber,
+        member,
+        amount: amount > 0 ? amount : 0,
+        category,
+        description,
+      });
+
+      const summary = await getFamilyExpenseMonthlySummary();
+      const expenseReply = await formatFamilyExpenseLoggedReply(expenseRecord, summary);
+      await sendAssistantReply(expenseReply);
+      return { handled: true, replyText: expenseReply };
+    }
+
+    if (aiResult.action === "EXPENSE_SUMMARY") {
+      const memberFilter = (aiResult.params.expenseMember || "ALL") as FamilyMember | "ALL";
+      const period = (aiResult.params.expensePeriod || "THIS_MONTH") as "TODAY" | "THIS_MONTH" | "LAST_MONTH";
+      const summaryReply = await formatFamilyExpenseSummaryReply(memberFilter, period);
+      await sendAssistantReply(summaryReply);
+      return { handled: true, replyText: summaryReply };
+    }
+
+    if (aiResult.action === "UNPAID_SUMMARY") {
+      const unpaidReply = (await processGeneralTransportQuery("unpaid")) || "No unpaid invoices found.";
+      await sendAssistantReply(unpaidReply);
+      return { handled: true, replyText: unpaidReply };
+    }
+
+    if (aiResult.action === "CONVERSATIONAL_REPLY" && aiResult.params.replyText) {
+      await sendAssistantReply(aiResult.params.replyText);
+      return { handled: true, replyText: aiResult.params.replyText };
+    }
+  }
+
+  // If AI classified as UNKNOWN but still provided a conversational reply
+  if (aiResult && aiResult.action === "UNKNOWN" && aiResult.params?.replyText) {
+    await sendAssistantReply(aiResult.params.replyText);
+    return { handled: true, replyText: aiResult.params.replyText };
+  }
+
+  // =============================================================
+  // SECONDARY FALLBACK: Brittle Regex Handlers (Only when AI is unreachable)
+  // =============================================================
+
   // 5.5 Check for Driver Profile Save Intent (e.g. "save driver Dinesh: NIC 199012345678, phone 0712345678, lorry 8993")
   const isSaveDriverIntent =
     (lower.includes("save driver") ||
@@ -1496,719 +2292,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     return { handled: true, replyText: transportReply };
   }
 
-  // 12. Intelligent OpenRouter AI Brain Fallback (Sinhala/Singlish, Voice Transcripts, Casual Queries)
-  const settings = await getCompanySettings().catch(() => null);
-  const aiResult = await parseAssistantBrainIntentWithAI({
-    text,
-    senderName: user?.full_name || (isDad ? "Dad" : "User"),
-    isDad,
-    model: settings?.openrouter_model,
-  });
-  console.log(`[WA AI Brain Result] Action: ${aiResult?.action}, items: ${aiResult?.items?.length}, reason: ${aiResult?.reason}`);
-
-  if (aiResult && aiResult.action !== "UNKNOWN") {
-    // A. Pass Creation via AI
-    if (aiResult.action === "CREATE_PASS") {
-      const p = aiResult.params;
-      let driverName = p.driverName?.trim() || "";
-      let driverNic = p.driverNic?.trim() || "";
-      let driverPhone = p.driverPhone?.trim() || "";
-      let vehicleNo = p.vehicleNumber?.trim() || "";
-      const visitDate = parseRelativeDate(p.visitDate || "today");
-
-      // 1. Check Driver Memory profile (airforce_driver_profiles)
-      if (driverName) {
-        const savedProfile = await findAirforceDriverProfile(driverName);
-        if (savedProfile) {
-          if (!driverNic) driverNic = savedProfile.driver_id_card;
-          if (!driverPhone && savedProfile.driver_phone) driverPhone = savedProfile.driver_phone;
-          if (!vehicleNo && savedProfile.default_vehicle) vehicleNo = savedProfile.default_vehicle;
-          if (savedProfile.driver_name && savedProfile.driver_name.length > driverName.length) {
-            driverName = savedProfile.driver_name;
-          }
-        }
-      }
-
-      // 2. Check portal users with role DRIVER
-      if (!driverNic || !driverPhone || !vehicleNo) {
-        const drivers = await listUsers("DRIVER");
-        const matchedDriver = driverName
-          ? drivers.find((d) => (d.full_name || d.username).toLowerCase().includes(driverName.toLowerCase()))
-          : null;
-        if (matchedDriver) {
-          if (!driverName) driverName = matchedDriver.full_name || matchedDriver.username;
-          if (!driverNic) driverNic = matchedDriver.id_card || matchedDriver.nic_number || "";
-          if (!driverPhone) driverPhone = matchedDriver.phone || "";
-          if (!vehicleNo && matchedDriver.assigned_vehicle) {
-            const rawVeh = matchedDriver.assigned_vehicle.trim();
-            vehicleNo = rawVeh.toUpperCase().startsWith("WP")
-              ? rawVeh.toUpperCase()
-              : `WP PP - ${rawVeh.replace(/\D/g, "")}`;
-          }
-        }
-      }
-
-      // 3. Sensible defaults if still unprovided
-      if (!driverName) driverName = "Driver";
-      if (!driverNic) {
-        const askNic =
-          `⚠️ Driver *${driverName}* ගේ NIC (හැඳුනුම්පත් අංකය) එක database එකේ හමු නොවුණි.\n\n` +
-          `කරුණාකර ${driverName} ගේ NIC එක ඇතුළත් කරන්න:\n` +
-          `_උදා: Pass for ${driverName}, NIC 199012345678, lorry ${vehicleNo || "8993"}_\n\n` +
-          `එවිට මම මේ විස්තර ස්ථිරවම මතක තබා ගෙන pass එක එවන්නෙමි! 🚀`;
-        await sendEvolutionWhatsApp({ to: senderNumber, message: askNic });
-        return { handled: true, replyText: askNic };
-      }
-      if (!vehicleNo) vehicleNo = "WP PP - 8993";
-      if (!driverPhone) driverPhone = senderNumber;
-
-      // Auto-save or update profile for future 1-word pass creations
-      await upsertAirforceDriverProfile({
-        driver_name: driverName,
-        nickname: p.driverName?.trim() || driverName.split(/\s+/)[0] || driverName,
-        driver_id_card: driverNic,
-        driver_phone: driverPhone,
-        default_vehicle: vehicleNo,
-      }).catch((err) => console.warn("[Driver Memory Upsert Note]", err));
-
-      return handleImmediatePassGeneration({
-        senderNumber,
-        user,
-        isDad,
-        driverName,
-        driverIdCard: driverNic,
-        vehicleNumber: vehicleNo.toUpperCase(),
-        driverPhone,
-        visitDate,
-        rawText: text,
-      });
-    }
-
-    // A2. Save Driver Profile into Memory
-    if (aiResult.action === "SAVE_DRIVER") {
-      const p = aiResult.params;
-      const driverName = p.driverName || p.nickname || "Driver";
-      const nic = p.driverNic || "";
-      const phone = p.driverPhone || null;
-      const vehicle = p.defaultVehicle || p.vehicleNumber || "WP PP - 8993";
-      const nickname = p.nickname || driverName.split(/\s+/)[0] || driverName;
-
-      if (!nic) {
-        const askNic = `⚠️ Driver *${driverName}* ගේ NIC (හැඳුනුම්පත් අංකය) එක සඳහන් කරන්න. (උදා: _${driverName} NIC 199012345678 phone 0712345678_)`;
-        await sendEvolutionWhatsApp({ to: senderNumber, message: askNic });
-        return { handled: true, replyText: askNic };
-      }
-
-      const saved = await upsertAirforceDriverProfile({
-        driver_name: driverName,
-        nickname,
-        driver_id_card: nic,
-        driver_phone: phone,
-        default_vehicle: vehicle,
-        notes: `Saved via WhatsApp by ${user?.full_name || senderNumber}`,
-      });
-
-      const reply =
-        `✅ *Driver Profile Saved Successfully!*\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `👤 *Driver:* ${saved.driver_name}\n` +
-        `🔖 *Nickname / Short:* ${saved.nickname}\n` +
-        `🪪 *NIC Number:* ${saved.driver_id_card}\n` +
-        `📱 *Phone:* ${saved.driver_phone || "N/A"}\n` +
-        `🚛 *Default Vehicle:* ${saved.default_vehicle || "WP PP - 8993"}\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `දැන් ඔයාට "_Pass for ${saved.nickname} tomorrow_" හෝ "_${saved.nickname} ta pass ekak danna_" කියලා කෙලින්ම pass එකක් හදන්න පුළුවන්! 🚀`;
-
-      await sendAssistantReply(reply);
-      return { handled: true, replyText: reply };
-    }
-
-    // A3. Seranex Project Proposal via AI
-    if (aiResult.action === "SERANEX_PROPOSAL") {
-      const p = aiResult.params;
-      const clientName = p.clientName || p.customer || "Valued Client";
-      const projectTitle = p.projectTitle || "Digital Solution Platform & AI Integration";
-      const projectGoal = p.projectGoal || `Custom software & digital engineering solution tailored for ${clientName}.`;
-      const totalAmount = p.totalLkr || 75000;
-
-      const priceBreakdown = p.itemsList && p.itemsList.length > 0
-        ? p.itemsList.map((item) => ({
-            service: item.description,
-            amount_lkr: item.amount,
-          }))
-        : [
-            {
-              service: projectTitle,
-              description: "Full end-to-end development, deployment & cloud setup",
-              amount_lkr: totalAmount,
-            },
-          ];
-
-      const proposalResult = await generateSeranexProposalPdf({
-        clientName,
-        documentTitle: "PROJECT PROPOSAL",
-        projectGoal,
-        whatWeWillBuild: [
-          {
-            code: "A",
-            title: projectTitle,
-            description: projectGoal,
-            bullets: [
-              "Production-grade modern web/mobile platform",
-              "Automated workflows & instant notifications",
-              "Secure cloud hosting & responsive UX",
-            ],
-          },
-        ],
-        projectSteps: [
-          { step: 1, text: "Requirement Discovery & Architecture Blueprint" },
-          { step: 2, text: "Platform Development & API Integrations" },
-          { step: 3, text: "Quality Testing, Staging & Client Review" },
-          { step: 4, text: "Final Production Deployment & Live Handover" },
-        ],
-        priceBreakdown,
-        totalLkr: totalAmount,
-      });
-
-      await saveStoredFile({
-        folder: "proposals",
-        poNumber: proposalResult.refNumber,
-        fileName: proposalResult.fileName,
-        buffer: proposalResult.pdfBuffer,
-        contentType: "application/pdf",
-      });
-
-      await logAudit({
-        actor_id: user?.id || senderNumber,
-        actor_name: user?.full_name || (isDad ? "Dad" : "WhatsApp"),
-        action: "CREATE_PROPOSAL",
-        target_type: "PROPOSAL",
-        target_id: proposalResult.refNumber,
-        metadata: { client: clientName, total: totalAmount, ref: proposalResult.refNumber },
-        channel: "WHATSAPP",
-      });
-
-      await sendEvolutionMedia({
-        to: senderNumber,
-        mediaBuffer: proposalResult.pdfBuffer,
-        fileName: proposalResult.fileName,
-        caption: `📄 *Seranex Project Proposal*\nRef: *${proposalResult.refNumber}*\nClient: *${clientName}*\nTotal: LKR ${totalAmount.toLocaleString("en-US")}`,
-        mimeType: "application/pdf",
-      });
-
-      const reply =
-        `🚀 *Seranex Proposal Generated!*\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `• *Ref:* ${proposalResult.refNumber}\n` +
-        `• *Client:* ${clientName}\n` +
-        `• *Project:* ${projectTitle}\n` +
-        `• *Total Price:* LKR ${totalAmount.toLocaleString("en-US")}\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `PDF proposal sent directly above!`;
-
-      await sendAssistantReply(reply);
-      return { handled: true, replyText: reply, sentMedia: true };
-    }
-
-    // A4. Seranex Receipt via AI
-    if (aiResult.action === "SERANEX_RECEIPT") {
-      const p = aiResult.params;
-      const clientName = p.clientName || p.customer || "Valued Client";
-      const totalAmount = p.totalLkr || 50000;
-      const projectTitle = p.projectTitle || "Digital Software & Cloud Solution";
-
-      const receiptResult = await generateSeranexReceiptPdf({
-        clientName,
-        clientCompany: p.clientCompany || clientName,
-        clientEmail: p.clientEmail || undefined,
-        currency: (p.currency as "LKR" | "USD") || "LKR",
-        serviceDescription: `Payment received for ${projectTitle}`,
-        total: totalAmount,
-        paymentMethod: (p as any).paymentMethod || "Bank Transfer / Cash Settlement",
-      });
-
-      await sendEvolutionMedia({
-        to: senderNumber,
-        mediaBuffer: receiptResult.pdfBuffer,
-        fileName: receiptResult.fileName,
-        caption: `🧾 *Official Receipt* — No: ${receiptResult.receiptNo} | ${clientName} | LKR ${totalAmount.toLocaleString("en-US")}`,
-        mimeType: "application/pdf",
-      });
-
-      const reply =
-        `🧾 *Official Receipt Dispatched!*\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `• *Receipt No:* ${receiptResult.receiptNo}\n` +
-        `• *Client:* ${clientName}\n` +
-        `• *Amount:* LKR ${totalAmount.toLocaleString("en-US")}\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `Official 1-Page PDF Receipt sent directly above!`;
-
-      await sendAssistantReply(reply);
-      return { handled: true, replyText: reply, sentMedia: true };
-    }
-
-    // A5. Seranex IT Invoice via AI
-    if (aiResult.action === "SERANEX_INVOICE") {
-      const p = aiResult.params;
-      const clientName = p.clientName || p.customer || "Valued Client";
-      const clientCompany = p.clientCompany || clientName;
-      const totalAmount = p.totalLkr || 75000;
-      const currency = (p.currency as "LKR" | "USD") || "LKR";
-
-      const items = p.itemsList && p.itemsList.length > 0
-        ? p.itemsList.map((it) => ({
-            description: it.description,
-            quantity: it.quantity || 1,
-            unitPrice: it.amount,
-            amount: it.amount * (it.quantity || 1),
-          }))
-        : [
-            {
-              description: p.projectTitle || "AI Platform Engineering & Cloud Integration",
-              quantity: 1,
-              unitPrice: totalAmount,
-              amount: totalAmount,
-            },
-          ];
-
-      const invResult = await generateSeranexInvoicePdf({
-        clientName,
-        clientCompany,
-        clientEmail: p.clientEmail || undefined,
-        currency,
-        items,
-        total: totalAmount,
-      });
-
-      await sendEvolutionMedia({
-        to: senderNumber,
-        mediaBuffer: invResult.pdfBuffer,
-        fileName: invResult.fileName,
-        caption: `🧾 *Seranex IT Invoice* — No: ${invResult.invoiceNo} | ${currency} ${totalAmount.toLocaleString("en-US")}`,
-        mimeType: "application/pdf",
-      });
-
-      const reply =
-        `🧾 *Seranex Invoice Generated!*\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `• *Invoice No:* ${invResult.invoiceNo}\n` +
-        `• *Client:* ${clientName}\n` +
-        `• *Amount:* ${currency} ${totalAmount.toLocaleString("en-US")}\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `Invoice PDF sent directly above!`;
-
-      await sendAssistantReply(reply);
-      return { handled: true, replyText: reply, sentMedia: true };
-    }
-
-    // A6. Chithila Direct Transport Hire Invoice via AI
-    if (aiResult.action === "CHITHILA_INVOICE") {
-      const p = aiResult.params;
-      const customerName = p.customer || p.clientName || "MAS Holdings";
-      const vehicleNo = p.vehicleNumber || "WP PP - 8993";
-      const vehicleType = p.vehicleType || "Container 40 ft";
-      const startingPoint = p.startingPoint || "BIA";
-      const destination = p.destination || "Biyagama";
-      const totalAmount = p.totalLkr || 45000;
-
-      const chithilaInvResult = await generateChithilaTransportInvoicePdf({
-        customerName,
-        vehicleNo,
-        vehicleType,
-        startingPoint,
-        destination,
-        driverName: p.driverName || undefined,
-        totalLkr: totalAmount,
-      });
-
-      await sendEvolutionMedia({
-        to: senderNumber,
-        mediaBuffer: chithilaInvResult.pdfBuffer,
-        fileName: chithilaInvResult.fileName,
-        caption: `🚚 *Chithila Transport Invoice* — ${customerName} | LKR ${totalAmount.toLocaleString("en-US")}`,
-        mimeType: "application/pdf",
-      });
-
-      const reply =
-        `🚚 *Chithila Transport Invoice Generated!*\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `• *Invoice No:* ${chithilaInvResult.invoiceNo}\n` +
-        `• *Customer:* ${customerName}\n` +
-        `• *Route:* ${startingPoint} ➔ ${destination}\n` +
-        `• *Vehicle:* ${vehicleNo}\n` +
-        `• *Total:* LKR ${totalAmount.toLocaleString("en-US")}\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `Invoice PDF sent directly above!`;
-
-      await sendAssistantReply(reply);
-      return { handled: true, replyText: reply, sentMedia: true };
-    }
-
-    // B. Add PO via AI
-    if (aiResult.action === "ADD_PO" && aiResult.params.poNumber) {
-      const poNum = aiResult.params.poNumber.trim();
-      const existing = await getPORequestByNumber(poNum);
-      if (existing) {
-        const alreadyMsg = `⚠️ *PO ${poNum} already exists on dashboard!*\n\nStatus: *${existing.status}* | Vehicle: *${existing.vehicle_no || "N/A"}*`;
-        await sendEvolutionWhatsApp({ to: senderNumber, message: alreadyMsg });
-        return { handled: true, replyText: alreadyMsg };
-      }
-      const vendor = (aiResult.params.customer || "HAYLEYS FREE ZONE").toUpperCase();
-      const vehicleNo = aiResult.params.vehicleNumber || "";
-
-      await createPendingAction({
-        phone: senderNumber,
-        userId: user?.id,
-        actionType: "ADD_PO",
-        payload: { poNumber: poNum, vendor, vehicleNo },
-        step: "CONFIRM",
-        expiresInMinutes: 15,
-      });
-
-      const confirmPrompt =
-        `📦 *New Purchase Order (AI Brain)*\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `• *PO Number:* ${poNum}\n` +
-        `• *Vendor:* ${vendor}\n` +
-        `• *Vehicle:* ${vehicleNo || "Unassigned"}\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `Reply with a number:\n` +
-        `*1* — Confirm & Save PO\n` +
-        `*2* — Edit details\n` +
-        `*3* — Cancel`;
-
-      await sendEvolutionWhatsApp({ to: senderNumber, message: confirmPrompt });
-      return { handled: true, replyText: confirmPrompt };
-    }
-
-    // C. Invoice PO via AI
-    if (aiResult.action === "INVOICE_PO" && aiResult.params.poNumber) {
-      const identifier = aiResult.params.poNumber.trim();
-      const [allPos, allHires] = await Promise.all([
-        listPORequests({ includeDeleted: false }),
-        listTripHires("ALL", { includeDeleted: false }),
-      ]);
-      const bundles = buildRefLookupBundles(allPos, allHires);
-      const matchedBundle = bundles.find((b) => b.pos.some((p) => p.po_number === identifier)) || null;
-      const poRecord = matchedBundle?.pos[0] || (await getPORequestByNumber(identifier));
-
-      if (poRecord || matchedBundle) {
-        const invoiceData: InvoicePayload = matchedBundle
-          ? buildInvoicePayloadFromRefBundle(matchedBundle, settings)
-          : buildDefaultInvoicePayload({
-              po: poRecord,
-              settings,
-              suggestedRefNo: poRecord?.transport_ref_no || `H.F.Z ${identifier}`,
-            });
-
-        const totalBalance = calculateInvoiceTotalBalance(invoiceData);
-
-        await createPendingAction({
-          phone: senderNumber,
-          userId: user?.id,
-          actionType: "CREATE_INVOICE",
-          payload: {
-            poId: poRecord?.id || null,
-            poNumber: poRecord?.po_number || identifier,
-            invoiceData,
-            totalBalance,
-          },
-          step: "CONFIRM",
-          expiresInMinutes: 15,
-        });
-
-        const confirmPrompt =
-          `🧾 *Draft Invoice Preview (AI Brain)*\n` +
-          `━━━━━━━━━━━━━━━━━━━━\n` +
-          `• *Invoice No:* ${invoiceData.invoice_no}\n` +
-          `• *PO Number:* ${poRecord?.po_number || identifier}\n` +
-          `• *Vehicle:* ${invoiceData.vehicle_no}\n` +
-          `• *Bill To:* ${(invoiceData.bill_to || "").split("\n")[0]}\n` +
-          `• *Amount:* LKR ${totalBalance.toLocaleString("en-US")}\n` +
-          `━━━━━━━━━━━━━━━━━━━━\n` +
-          `Reply with a number:\n` +
-          `*1* — Confirm & Generate Invoice PDF\n` +
-          `*2* — Edit details\n` +
-          `*3* — Cancel`;
-
-        await sendEvolutionWhatsApp({ to: senderNumber, message: confirmPrompt });
-        return { handled: true, replyText: confirmPrompt };
-      }
-    }
-
-    // D. Second Brain Actions via AI
-    if (aiResult.action === "REMINDER") {
-      const brainReply = await executeSecondBrainCommand({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        intent: {
-          intent: "REMINDER",
-          data: {
-            title: aiResult.params.reminderTitle || text,
-            target: isDad ? "DAD" : "ME",
-            dateStr: parseRelativeDate(aiResult.params.reminderDateStr || "tomorrow"),
-            isCritical: Boolean(aiResult.params.isCritical),
-          },
-        },
-      });
-      await sendAssistantReply(brainReply);
-      return { handled: true, replyText: brainReply };
-    }
-
-    if (aiResult.action === "TEAM_REMINDERS" && aiResult.params.teamReminders) {
-      const teamReply = await executeTeamRemindersCommand({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        items: aiResult.params.teamReminders,
-      });
-      await sendAssistantReply(teamReply);
-      return { handled: true, replyText: teamReply };
-    }
-
-    if (aiResult.action === "REMEMBER") {
-      const brainReply = await executeSecondBrainCommand({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        intent: {
-          intent: "REMEMBER",
-          data: { fact: aiResult.params.fact || text },
-        },
-      });
-      await sendAssistantReply(brainReply);
-      return { handled: true, replyText: brainReply };
-    }
-
-    if (aiResult.action === "RECALL") {
-      const brainReply = await executeSecondBrainCommand({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        intent: {
-          intent: "RECALL",
-          data: { query: aiResult.params.recallQuery || text },
-        },
-      });
-      await sendAssistantReply(brainReply);
-      return { handled: true, replyText: brainReply };
-    }
-
-    if (aiResult.action === "LIST_ADD") {
-      const brainReply = await executeSecondBrainCommand({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        intent: {
-          intent: "LIST_ADD",
-          data: { item: aiResult.params.listItem || text },
-        },
-      });
-      await sendAssistantReply(brainReply);
-      return { handled: true, replyText: brainReply };
-    }
-
-    if (aiResult.action === "LIST_VIEW") {
-      const brainReply = await executeSecondBrainCommand({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        intent: { intent: "LIST_VIEW" },
-      });
-      await sendAssistantReply(brainReply);
-      return { handled: true, replyText: brainReply };
-    }
-
-    if (aiResult.action === "LIST_CHECK") {
-      const brainReply = await executeSecondBrainCommand({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        intent: {
-          intent: "LIST_CHECK",
-          data: { item: aiResult.params.listItem || text },
-        },
-      });
-      await sendAssistantReply(brainReply);
-      return { handled: true, replyText: brainReply };
-    }
-
-    if (aiResult.action === "LIST_CLEAR") {
-      const brainReply = await executeSecondBrainCommand({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        intent: { intent: "LIST_CLEAR" },
-      });
-      await sendAssistantReply(brainReply);
-      return { handled: true, replyText: brainReply };
-    }
-
-    if (aiResult.action === "CALENDAR_SCHEDULE") {
-      const { isoString, displayString } = parseReminderTimeAndDate(
-        `${aiResult.params.calendarDate || ""} ${aiResult.params.calendarTime || ""} ${text}`
-      );
-      const brainReply = await executeSecondBrainCommand({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        intent: {
-          intent: "CALENDAR_SCHEDULE",
-          data: {
-            title: aiResult.params.calendarTitle || text,
-            dateStr: isoString,
-            displayTime: displayString,
-            location: aiResult.params.calendarLocation || null,
-          },
-        },
-      });
-      await sendAssistantReply(brainReply);
-      return { handled: true, replyText: brainReply };
-    }
-
-    if (aiResult.action === "MEDITATE_MODE") {
-      const brainReply = await executeSecondBrainCommand({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        intent: { intent: "MEDITATE_MODE" },
-      });
-      await sendAssistantReply(brainReply);
-      return { handled: true, replyText: brainReply };
-    }
-
-    if (aiResult.action === "TASK_ADD") {
-      const brainReply = await executeSecondBrainCommand({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        intent: {
-          intent: "TASK_ADD",
-          data: { title: aiResult.params.taskTitle || text },
-        },
-      });
-      await sendAssistantReply(brainReply);
-      return { handled: true, replyText: brainReply };
-    }
-
-    if (aiResult.action === "BRIEFING_TODAY") {
-      const brainReply = await executeSecondBrainCommand({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        intent: { intent: "TASK_VIEW_TODAY" },
-      });
-      await sendAssistantReply(brainReply);
-      return { handled: true, replyText: brainReply };
-    }
-
-    if (aiResult.action === "BRIEFING_WEEK") {
-      const brainReply = await executeSecondBrainCommand({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        intent: { intent: "BRIEFING_WEEK" },
-      });
-      await sendAssistantReply(brainReply);
-      return { handled: true, replyText: brainReply };
-    }
-
-    if (aiResult.action === "HABIT_LOG") {
-      const brainReply = await executeSecondBrainCommand({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        intent: {
-          intent: "HABIT_LOG",
-          data: { habitName: aiResult.params.habitName || text },
-        },
-      });
-      await sendAssistantReply(brainReply);
-      return { handled: true, replyText: brainReply };
-    }
-
-    if (aiResult.action === "HABIT_VIEW") {
-      const brainReply = await executeSecondBrainCommand({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        intent: { intent: "HABIT_VIEW" },
-      });
-      await sendAssistantReply(brainReply);
-      return { handled: true, replyText: brainReply };
-    }
-
-    if (aiResult.action === "AUTOPILOT_VIEW") {
-      const brainReply = await executeSecondBrainCommand({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        intent: { intent: "AUTOPILOT_VIEW" },
-      });
-      await sendAssistantReply(brainReply);
-      return { handled: true, replyText: brainReply };
-    }
-
-    if (aiResult.action === "BRAIN_DUMP" && aiResult.items && aiResult.items.length > 0) {
-      const dumpReply = await processBrainDump({
-        userIdOrPhone: senderNumber,
-        userName: user?.full_name || (isDad ? "Dad" : "User"),
-        isDad,
-        items: aiResult.items,
-      });
-      await sendAssistantReply(dumpReply);
-      return { handled: true, replyText: dumpReply };
-    }
-
-    if (aiResult.action === "EXPENSE_LOG") {
-      const amount = Math.abs(Number(aiResult.params.expenseAmount) || 0);
-      const { member: autoMember, category: autoCategory, description: autoDesc } = detectFamilyMemberAndCategory(text);
-      const member = (aiResult.params.expenseMember || autoMember) as FamilyMember;
-      const category = aiResult.params.expenseCategory || autoCategory || "General";
-      const description = aiResult.params.expenseTitle || autoDesc || text;
-
-      const expenseRecord = await createFamilyExpense({
-        ownerId: senderNumber,
-        member,
-        amount: amount > 0 ? amount : 0,
-        category,
-        description,
-      });
-
-      const summary = await getFamilyExpenseMonthlySummary();
-      const expenseReply = await formatFamilyExpenseLoggedReply(expenseRecord, summary);
-      await sendAssistantReply(expenseReply);
-      return { handled: true, replyText: expenseReply };
-    }
-
-    if (aiResult.action === "EXPENSE_SUMMARY") {
-      const memberFilter = (aiResult.params.expenseMember || "ALL") as FamilyMember | "ALL";
-      const period = (aiResult.params.expensePeriod || "THIS_MONTH") as "TODAY" | "THIS_MONTH" | "LAST_MONTH";
-      const summaryReply = await formatFamilyExpenseSummaryReply(memberFilter, period);
-      await sendAssistantReply(summaryReply);
-      return { handled: true, replyText: summaryReply };
-    }
-
-    if (aiResult.action === "UNPAID_SUMMARY") {
-      const unpaidReply = (await processGeneralTransportQuery("unpaid")) || "No unpaid invoices found.";
-      await sendAssistantReply(unpaidReply);
-      return { handled: true, replyText: unpaidReply };
-    }
-
-    if (aiResult.action === "CONVERSATIONAL_REPLY" && aiResult.params.replyText) {
-      await sendAssistantReply(aiResult.params.replyText);
-      return { handled: true, replyText: aiResult.params.replyText };
-    }
-  }
-
-  // 13. Fallback for completely unrecognized AI states (if not conversational reply)
-  if (aiResult && aiResult.action === "UNKNOWN" && aiResult.params.replyText) {
-    await sendAssistantReply(aiResult.params.replyText);
-    return { handled: true, replyText: aiResult.params.replyText };
-  }
-
-  // 14. Friendly Sinhala/Singlish Conversational Assistant Fallback (Memorae Buddy Style)
+  // 12. Friendly Sinhala/Singlish Conversational Assistant Fallback (Memorae Buddy Style)
   const friendlyReply = generateFriendlyAssistantResponse(text, user?.full_name || (isDad ? "Dad" : "User"));
   await sendAssistantReply(friendlyReply);
   return { handled: true, replyText: friendlyReply };
@@ -2572,6 +2656,11 @@ async function processGeneralTransportQuery(text: string): Promise<string | null
     if (/^[0-9]{8,12}$/.test(rawTrim) && !rawTrim.startsWith("07") && !rawTrim.startsWith("011") && !rawTrim.startsWith("94") && !rawTrim.startsWith("0")) {
       poNum = rawTrim;
     }
+  }
+
+  // Strict Phone Number & Non-PO Guard: Sri Lankan numbers are NEVER POs!
+  if (poNum && (poNum.startsWith("07") || poNum.startsWith("011") || poNum.startsWith("94") || (poNum.length === 10 && poNum.startsWith("0")))) {
+    poNum = null;
   }
 
   if (poNum) {

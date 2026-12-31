@@ -14,12 +14,16 @@
 function getGoogleApiKey(): string {
   const ttsKey = (process.env.GOOGLE_TTS_API_KEY || "").trim();
   const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
+  const googleKey = (process.env.GOOGLE_API_KEY || "").trim();
+  const geminiKeyAlt = (process.env.GEMINI_KEY || "").trim();
 
-  if (ttsKey.startsWith("AIzaSy")) return ttsKey;
-  if (geminiKey.startsWith("AIzaSy")) return geminiKey;
-  if (ttsKey && !ttsKey.includes("ByWPPi") && !ttsKey.startsWith("AQ.")) return ttsKey;
-  if (geminiKey && !geminiKey.includes("ByWPPi") && !geminiKey.startsWith("AQ.")) return geminiKey;
-  return ttsKey || geminiKey;
+  for (const k of [ttsKey, geminiKey, googleKey, geminiKeyAlt]) {
+    if (k.startsWith("AIzaSy")) return k;
+  }
+  for (const k of [ttsKey, geminiKey, googleKey, geminiKeyAlt]) {
+    if (k && !k.includes("ByWPPi") && !k.startsWith("AQ.")) return k;
+  }
+  return ttsKey || geminiKey || googleKey || geminiKeyAlt;
 }
 
 /**
@@ -213,11 +217,10 @@ async function synthesizeGeminiFlashTTS(
 
   // Active production models that support native AUDIO generation
   const candidateModels = [
-    "gemini-2.5-flash",
     "gemini-2.0-flash",
+    "gemini-2.5-flash",
     "gemini-2.0-flash-exp",
-    "gemini-3.0-flash-tts",
-    "gemini-3.8-flash-tts",
+    "gemini-1.5-flash",
   ];
 
   const speechPrompt =

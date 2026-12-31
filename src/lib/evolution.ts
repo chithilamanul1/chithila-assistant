@@ -953,6 +953,11 @@ export async function processWhatsAppAssistantQuery(text: string): Promise<strin
     }
   }
 
+  // Strict Phone Number & Non-PO Guard: Sri Lankan numbers are NEVER POs!
+  if (poNum && (poNum.startsWith("07") || poNum.startsWith("011") || poNum.startsWith("94") || (poNum.length === 10 && poNum.startsWith("0")))) {
+    poNum = null;
+  }
+
   if (
     poNum &&
     !poNum.startsWith("07") &&
