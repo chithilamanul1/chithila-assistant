@@ -1253,7 +1253,7 @@ export async function synthesizeMemoraeRecallWithAI(params: {
           "X-Title": "Chithila Second Brain Recall",
         },
         body: JSON.stringify({
-          model: "google/gemini-2.5-flash-lite",
+          model: process.env.OPENROUTER_DEFAULT_MODEL || "google/gemini-3.8-flash",
           messages: [{ role: "user", content: prompt }],
           temperature: 0.2,
           max_tokens: 180,

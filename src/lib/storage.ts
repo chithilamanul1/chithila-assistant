@@ -119,7 +119,7 @@ async function deleteFromPgStorage(storageKey: string): Promise<void> {
   await pgPool.query(`DELETE FROM stored_files WHERE storage_path = $1`, [storageKey]);
 }
 
-export type StorageFolder = "uploads" | "zips" | "passes" | "invoices" | "proposals";
+export type StorageFolder = "uploads" | "zips" | "passes" | "invoices" | "proposals" | "documents" | "receipts" | "media";
 
 export async function saveStoredFile(params: {
   folder: StorageFolder;

@@ -29,6 +29,7 @@ import {
   getFamilyExpenseMonthlySummary,
   getFamilyExpenseDailySummary,
   listFamilyExpenses,
+  findLatestMemoryWithMedia,
 } from "./db";
 import { generateAirForcePassPdf } from "./airforcePassPdf";
 import { sendAirforcePassEmail } from "./airforceEmail";
@@ -91,12 +92,28 @@ export async function isAllowlistedSender(phone: string): Promise<{ authorized: 
   if (!clean) return { authorized: false };
 
   // 1. Environment overrides checked FIRST (fast, reliable, zero db dependency)
-  const envAdminsRaw = `${process.env.WHATSAPP_ADMIN_NUMBERS || ""} ${process.env.ADMIN_WHATSAPP_NUMBER || ""} ${process.env.ADMIN_WA_JIDS || ""} 94711770186 25388256366613 0711770186 94775220563 94728382638`;
+  const envAdminsRaw = `${process.env.WHATSAPP_ADMIN_NUMBERS || ""} ${process.env.ADMIN_WHATSAPP_NUMBER || ""} ${process.env.ADMIN_WA_JIDS || ""} 94711770186 25388256366613 0711770186 94775220563 94728382638 0774139621 94774139621`;
   const envAdmins = envAdminsRaw.split(/[,; ]+/);
   for (const envNum of envAdmins) {
     const cleanNumOnly = envNum.replace(/@.*$/, "").replace(/\D/g, "");
     const cleanEnv = canonicalSriLankaNumber(cleanNumOnly) || cleanNumOnly;
     if (cleanEnv && (cleanEnv === clean || clean.endsWith(cleanEnv.slice(-9)))) {
+      // Specifically check if Mom (0774139621 / 94774139621)
+      if (clean.endsWith("774139621")) {
+        const momUser: PortalUser = {
+          id: "user_mom_admin",
+          username: "mom",
+          full_name: "Mom",
+          role: "ADMIN",
+          phone: "94774139621",
+          assigned_vehicle: null,
+          pin_hash: "admin",
+          is_active: true,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+        return { authorized: true, user: momUser, isDad: false };
+      }
       return { authorized: true, isDad: false }; // User's personal admin number
     }
   }
@@ -105,7 +122,7 @@ export async function isAllowlistedSender(phone: string): Promise<{ authorized: 
   try {
     const user = await findUserByPhone(clean);
     if (user && user.is_active) {
-      const isDad = user.role === "ADMIN" || clean.endsWith("775220563") || clean.endsWith("774139621");
+      const isDad = clean.endsWith("775220563");
       return { authorized: true, user, isDad };
     }
   } catch (err) {
@@ -773,6 +790,85 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     console.log(`[WA AI Brain Result] Action: ${aiResult?.action}, items: ${aiResult?.items?.length}, reason: ${aiResult?.reason}`);
   } catch (err) {
     console.warn("[WA AI Brain Execution Exception]", err);
+  }
+
+  // -------------------------------------------------------------
+  // MEDIA / DOCUMENT / RECEIPT DISPATCH INTERCEPTOR
+  // Handles user asking for stored receipts, documents, or photos:
+  // "give it as a document", "receipt eka ewanna", "document eka ewanna",
+  // "image eka ewanna", "send me the receipt as a document", etc.
+  // -------------------------------------------------------------
+  const isAsDocRequested =
+    /(?:as\s*a?\s*document|document\s*(?:ekak\s*)?(?:widiyata|widihata|vidiyata|vidihata|washayen|lesa)|doc\s*widiyata|ලෙස\s*එවන්න)/i.test(text);
+
+  const isMediaRetrievalRequest =
+    isAsDocRequested ||
+    /(?:send|give|show|get|ewanna|evanna|danna|deepan|denna|pennanna|balanna)\s+.*(?:receipt|resit|bill|document|doc|pdf|image|photo|pic|chalan|invoice)\b/i.test(text) ||
+    /(?:receipt|resit|bill|document|doc|pdf|image|photo|pic|chalan|invoice)\s+.*(?:ewanna|evanna|danna|deepan|denna|pennanna|send|give|show|get)\b/i.test(text) ||
+    /(?:රිසිට්|ඩොකියුමන්ට්|බිල්|පොටෝ|පින්තූර)/i.test(text);
+
+  const isPoSpecificDoc = /(?:ref\s*#?\s*\d+|po\s*#?\s*[A-Za-z0-9_-]+)/i.test(text);
+
+  if (!isPoSpecificDoc && (isMediaRetrievalRequest || (aiResult?.action === "RECALL" && /(?:receipt|resit|bill|document|doc|pdf|image|photo|pic|chalan|invoice)/i.test(text)))) {
+    let targetType: "DOCUMENT" | "IMAGE" | "RECEIPT" | "ANY" = "ANY";
+    if (/(?:receipt|resit|bill|chalan|රිසිට්|බිල්)/i.test(text)) {
+      targetType = "RECEIPT";
+    } else if (/(?:document|doc|pdf|ඩොකියුමන්ට්)/i.test(text) || isAsDocRequested) {
+      targetType = "DOCUMENT";
+    } else if (/(?:image|photo|pic|පොටෝ|පින්තූර)/i.test(text)) {
+      targetType = "IMAGE";
+    }
+
+    try {
+      const mediaMemory = await findLatestMemoryWithMedia({
+        ownerId: senderNumber,
+        type: targetType,
+        query: aiResult?.params?.recallQuery || text,
+      });
+
+      if (mediaMemory && mediaMemory.media_path) {
+        const fileBuffer = await readStoredFile(mediaMemory.media_path);
+        if (fileBuffer && fileBuffer.length > 0) {
+          const storedFileName =
+            (mediaMemory.extracted_metadata?.fileName as string) ||
+            mediaMemory.media_path.split("/").pop() ||
+            (targetType === "RECEIPT" ? "receipt.pdf" : targetType === "IMAGE" ? "photo.jpg" : "document.pdf");
+
+          let mimeType = (mediaMemory.extracted_metadata?.mimeType as string) || "";
+          if (isAsDocRequested) {
+            // Uncompressed document delivery as requested by user
+            if (!mimeType || mimeType.startsWith("image/")) {
+              mimeType = "application/pdf";
+            }
+          } else if (!mimeType) {
+            if (storedFileName.endsWith(".pdf")) mimeType = "application/pdf";
+            else if (storedFileName.endsWith(".png")) mimeType = "image/png";
+            else if (storedFileName.endsWith(".jpg") || storedFileName.endsWith(".jpeg")) mimeType = "image/jpeg";
+            else mimeType = targetType === "IMAGE" ? "image/jpeg" : "application/pdf";
+          }
+
+          const caption = `📄 Here is your stored ${targetType === "RECEIPT" ? "receipt" : targetType === "DOCUMENT" ? "document" : "media"}: *${storedFileName}*`;
+
+          const sendMediaRes = await sendEvolutionMedia({
+            to: senderNumber,
+            mediaBuffer: fileBuffer,
+            fileName: storedFileName,
+            caption,
+            mimeType,
+          });
+
+          if (sendMediaRes.ok) {
+            const confirmReply = isAsDocRequested
+              ? `📄 ඔයා ඉල්ලපු document එක මම document එකක් විදියට WhatsApp එකට එව්වා! ✨ (Here is your file as an uncompressed document)`
+              : `📄 ඔයා ඉල්ලපු ${targetType === "RECEIPT" ? "receipt එක" : targetType === "DOCUMENT" ? "document එක" : "file එක"} මම මෙතනට එව්වා! ✨`;
+            await sendAssistantReply(confirmReply);
+            return { handled: true, replyText: confirmReply, sentMedia: true };
+          }
+        }
+      }
+    } catch (mediaErr) {
+      console.warn("[Media Recall Dispatch Error]", mediaErr);
+    }
   }
 
   if (aiResult && aiResult.action !== "UNKNOWN") {

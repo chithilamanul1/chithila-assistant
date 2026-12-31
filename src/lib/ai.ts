@@ -311,18 +311,14 @@ export async function parseAssistantBrainIntentWithAI(params: {
   if (!apiKey) return null;
 
   let chosenModel =
+    process.env.OPENROUTER_DEFAULT_MODEL?.trim() ||
     params.model?.trim() ||
     process.env.OPENROUTER_MODEL?.trim() ||
-    "google/gemini-2.5-flash-lite";
+    "google/gemini-3.8-flash";
 
-  if (
-    chosenModel.includes("2.5-flash-pro") ||
-    chosenModel === "google/gemini-2.5-flash" ||
-    chosenModel.includes("2.0-flash") ||
-    chosenModel.includes("2.0-flash-001")
-  ) {
-    chosenModel = "google/gemini-2.5-flash-lite";
-  }
+  const fallbackModel =
+    process.env.OPENROUTER_FALLBACK_MODEL?.trim() ||
+    "deepseek/deepseek-v4.1-flash-1214";
 
   const systemPrompt = `You are the AI brain for the Chithila Transport & Seranex Digital WhatsApp Assistant in Sri Lanka.
 It serves both transport logistics for Dad/drivers AND the complete Memorae-style personal Second Brain for the user's day-to-day life (reminders, tasks, expenses, notes, checklists, daily briefings).
@@ -629,7 +625,7 @@ Analyze the message and classify the intent into strict JSON with the following 
 Return ONLY valid JSON. No markdown code blocks or extra text.`;
 
   try {
-    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    let res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -648,6 +644,29 @@ Return ONLY valid JSON. No markdown code blocks or extra text.`;
       }),
       signal: AbortSignal.timeout(12000),
     });
+
+    if (!res.ok && fallbackModel && fallbackModel !== chosenModel) {
+      console.warn(`[OpenRouter Brain] Primary model ${chosenModel} returned ${res.status}. Falling back to ${fallbackModel}...`);
+      res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+          "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk",
+          "X-Title": "Chithila Transport AI Brain (Fallback)",
+        },
+        body: JSON.stringify({
+          model: fallbackModel,
+          temperature: 0.1,
+          max_tokens: 450,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: `User message from ${params.senderName || "User"}: "${params.text}"` },
+          ],
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+    }
 
     if (!res.ok) return null;
 

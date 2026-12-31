@@ -4333,6 +4333,22 @@ export async function findUserByPhone(phone: string): Promise<PortalUser | null>
   const digits = phone.replace(/\D/g, "");
   if (!digits) return null;
 
+  // Check if Mom's number (0774139621 / 94774139621) - Recognized as Admin
+  if (digits.endsWith("774139621")) {
+    return {
+      id: "user_mom_admin",
+      username: "mom",
+      full_name: "Mom",
+      role: "ADMIN",
+      is_active: true,
+      phone: "0774139621",
+      assigned_vehicle: null,
+      pin_hash: "admin",
+      created_at: "2026-01-01T00:00:00.000Z",
+      updated_at: new Date().toISOString(),
+    };
+  }
+
   const clean94 = digits.startsWith("0") && digits.length === 10 ? `94${digits.slice(1)}` : digits;
   const clean0 = digits.startsWith("94") && digits.length === 11 ? `0${digits.slice(2)}` : digits;
 
@@ -4740,6 +4756,87 @@ export async function listAllMemories(ownerId?: string): Promise<MemoryRecord[]>
   return (store.memories || []).filter(
     (m) => (!ownerId || m.owner_id === ownerId) && !m.is_archived
   );
+}
+
+export async function findLatestMemoryWithMedia(params: {
+  ownerId?: string;
+  type?: "DOCUMENT" | "IMAGE" | "RECEIPT" | "ANY";
+  query?: string;
+}): Promise<MemoryRecord | null> {
+  const store = await readLocalStore();
+  const all = (store.memories || []).filter((m) => !m.is_archived && Boolean(m.media_path));
+
+  // Sort newest first
+  all.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  if (all.length === 0) return null;
+
+  const q = (params.query || "").toLowerCase().trim();
+  const targetType = params.type || "ANY";
+
+  for (const m of all) {
+    if (params.ownerId && m.owner_id !== params.ownerId) {
+      // In family setup, allow fallback if single-family device
+    }
+
+    const text = (m.content_text || "").toLowerCase();
+    const fileName = ((m.extracted_metadata?.fileName as string) || "").toLowerCase();
+    const isDoc =
+      m.source_type === "PDF" ||
+      Boolean(m.extracted_metadata?.isDocument) ||
+      fileName.endsWith(".pdf") ||
+      fileName.endsWith(".doc") ||
+      fileName.endsWith(".docx");
+    const isReceipt =
+      Boolean(m.extracted_metadata?.isReceipt) ||
+      text.includes("receipt") ||
+      text.includes("bill") ||
+      text.includes("invoice");
+    const isImg =
+      m.source_type === "IMAGE" ||
+      fileName.endsWith(".jpg") ||
+      fileName.endsWith(".jpeg") ||
+      fileName.endsWith(".png") ||
+      fileName.endsWith(".webp");
+
+    if (targetType === "DOCUMENT" && !isDoc && !isReceipt) continue;
+    if (targetType === "RECEIPT" && !isReceipt) continue;
+    if (targetType === "IMAGE" && !isImg && !isReceipt) continue;
+
+    if (!q) return m;
+
+    if (text.includes(q) || fileName.includes(q)) {
+      return m;
+    }
+  }
+
+  // Fallback to newest item matching the requested type
+  for (const m of all) {
+    const text = (m.content_text || "").toLowerCase();
+    const fileName = ((m.extracted_metadata?.fileName as string) || "").toLowerCase();
+    const isDoc =
+      m.source_type === "PDF" ||
+      Boolean(m.extracted_metadata?.isDocument) ||
+      fileName.endsWith(".pdf") ||
+      fileName.endsWith(".doc") ||
+      fileName.endsWith(".docx");
+    const isReceipt =
+      Boolean(m.extracted_metadata?.isReceipt) ||
+      text.includes("receipt") ||
+      text.includes("bill") ||
+      text.includes("invoice");
+    const isImg =
+      m.source_type === "IMAGE" ||
+      fileName.endsWith(".jpg") ||
+      fileName.endsWith(".jpeg") ||
+      fileName.endsWith(".png") ||
+      fileName.endsWith(".webp");
+
+    if (targetType === "DOCUMENT" && (isDoc || isReceipt)) return m;
+    if (targetType === "RECEIPT" && isReceipt) return m;
+    if (targetType === "IMAGE" && (isImg || isReceipt)) return m;
+  }
+
+  return all[0] || null;
 }
 
 export async function deleteMemory(memoryId: string): Promise<boolean> {

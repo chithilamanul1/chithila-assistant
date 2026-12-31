@@ -59,8 +59,8 @@ export async function transcribeSinhalaAudio(params: TranscribeAudioParams): Pro
   // 1. Primary Engine: OpenRouter (Gemini Multimodal Audio)
   if (openRouterKey) {
     try {
-      const chosenModel = process.env.OPENROUTER_DEFAULT_MODEL || "google/gemini-2.5-flash-lite";
-      const modelToUse = chosenModel.includes("gemini") ? chosenModel : "google/gemini-2.5-flash-lite";
+      const chosenModel = process.env.OPENROUTER_DEFAULT_MODEL || "google/gemini-3.8-flash";
+      const modelToUse = chosenModel.includes("gemini") ? chosenModel : "google/gemini-3.8-flash";
 
       const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",

@@ -4,6 +4,8 @@ import { downloadEvolutionMediaBase64, sendEvolutionWhatsApp } from "@/lib/evolu
 import { transcribeSinhalaAudio } from "@/lib/audioTranscription";
 import { processInboundWhatsAppPhoto } from "@/lib/visionAssistant";
 import { runReminderWatchdog } from "@/lib/secondBrain";
+import { saveStoredFile } from "@/lib/storage";
+import { createMemory } from "@/lib/db";
 
 export async function GET() {
   return NextResponse.json({
@@ -142,21 +144,81 @@ export async function POST(request: Request) {
     );
 
     if (isImage) {
-      console.log(`[PHOTO DETECTED] From ${senderPhone}, downloading image for Memorae Vision analysis...`);
+      console.log(`[PHOTO DETECTED] From ${senderPhone}, downloading image for Memorae Vision analysis & storage...`);
       const media = await downloadEvolutionMediaBase64(data);
       if (media && media.base64) {
+        const photoFileName = messageObj.imageMessage?.fileName || `photo-${Date.now()}.jpg`;
+        const photoMime = media.mimeType || "image/jpeg";
+        const saved = await saveStoredFile({
+          folder: "receipts",
+          fileName: photoFileName,
+          buffer: Buffer.from(media.base64, "base64"),
+          contentType: photoMime,
+        }).catch(() => null);
+
         const photoReply = await processInboundWhatsAppPhoto({
           userIdOrPhone: senderPhone,
           userName: "Chithila Personnel",
           base64Image: media.base64,
-          mimeType: media.mimeType,
+          mimeType: photoMime,
           caption: incomingText,
+          mediaPath: saved?.storagePath,
+          fileName: photoFileName,
         });
 
         if (photoReply) {
           await sendEvolutionWhatsApp({ to: replyTarget, message: photoReply });
           return NextResponse.json({ ok: true, handled: true, type: "photo_processed", reply: photoReply });
         }
+      }
+    }
+
+    // Check for Document / PDF / Word attachment
+    const isDocument = Boolean(
+      messageObj.documentMessage ||
+      data.messageType === "documentMessage" ||
+      (!isImage && (messageObj.documentMessage?.mimetype || "").includes("pdf")) ||
+      (!isImage && (messageObj.documentMessage?.mimetype || "").includes("document"))
+    );
+
+    if (isDocument) {
+      console.log(`[DOCUMENT DETECTED] From ${senderPhone}, downloading document for Second Brain...`);
+      const media = await downloadEvolutionMediaBase64(data);
+      if (media && media.base64) {
+        const docFileName = messageObj.documentMessage?.fileName || `doc-${Date.now()}.pdf`;
+        const docMimeType = media.mimeType || messageObj.documentMessage?.mimetype || "application/pdf";
+        const saved = await saveStoredFile({
+          folder: "documents",
+          fileName: docFileName,
+          buffer: Buffer.from(media.base64, "base64"),
+          contentType: docMimeType,
+        }).catch(() => null);
+
+        await createMemory({
+          owner_id: senderPhone,
+          source_type: "PDF",
+          content_text: incomingText ? `Document: ${docFileName} - ${incomingText}` : `Document: ${docFileName}`,
+          media_path: saved?.storagePath || null,
+          extracted_metadata: {
+            fileName: docFileName,
+            mimeType: docMimeType,
+            isDocument: true,
+            caption: incomingText,
+          },
+          is_archived: false,
+        });
+
+        const docAck =
+          `📄 *Document Received & Saved to Memory!* ✅\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `• *File Name:* ${docFileName}\n` +
+          (incomingText ? `• *Note:* ${incomingText}\n` : "") +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `Saved securely in your Second Brain. Whenever you need it, just ask:\n` +
+          `_"Send me the document"_ or _"Receipt eka ewanna"_ and I will send it right back! 🚀`;
+
+        await sendEvolutionWhatsApp({ to: replyTarget, message: docAck });
+        return NextResponse.json({ ok: true, handled: true, type: "document_saved", reply: docAck });
       }
     }
 

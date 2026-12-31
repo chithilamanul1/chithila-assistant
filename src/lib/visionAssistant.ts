@@ -121,7 +121,7 @@ Return ONLY valid JSON. No markdown code blocks or extra text.`;
           "X-Title": "Chithila Transport Vision AI",
         },
         body: JSON.stringify({
-          model: "google/gemini-2.5-flash-lite",
+          model: process.env.OPENROUTER_VISION_MODEL || process.env.OPENROUTER_DEFAULT_MODEL || "google/gemini-3.8-flash",
           messages: [
             {
               role: "user",
@@ -212,8 +212,10 @@ export async function processInboundWhatsAppPhoto(params: {
   base64Image: string;
   mimeType?: string;
   caption?: string;
+  mediaPath?: string;
+  fileName?: string;
 }): Promise<string> {
-  const { userIdOrPhone, userName, base64Image, mimeType, caption } = params;
+  const { userIdOrPhone, userName, base64Image, mimeType, caption, mediaPath, fileName } = params;
 
   const analysis = await analyzeWhatsAppPhotoWithVision({
     base64Image,
@@ -298,11 +300,19 @@ export async function processInboundWhatsAppPhoto(params: {
       }).catch((err) => console.warn("[Vision createFamilyExpense Error]", err));
     }
 
-    // Save as memory expense
+    // Save as memory expense with durable media attachment
     await createMemory({
       owner_id: userIdOrPhone,
       source_type: "IMAGE",
       content_text: `Expense/Bill: ${vendor} ${amountStr} ${analysis.summary || ""}`.trim(),
+      media_path: mediaPath || null,
+      extracted_metadata: {
+        fileName: fileName || "receipt.jpg",
+        mimeType: mimeType || "image/jpeg",
+        isReceipt: true,
+        vendor,
+        amount: rawAmt,
+      },
       is_archived: false,
     });
 
@@ -408,6 +418,21 @@ export async function processInboundWhatsAppPhoto(params: {
   }
 
   // 5. GENERAL PHOTO
+  if (mediaPath) {
+    await createMemory({
+      owner_id: userIdOrPhone,
+      source_type: "IMAGE",
+      content_text: `Photo: ${analysis.summary || analysis.title || caption || "Stored Photo"}`,
+      media_path: mediaPath,
+      extracted_metadata: {
+        fileName: fileName || "photo.jpg",
+        mimeType: mimeType || "image/jpeg",
+        isImage: true,
+      },
+      is_archived: false,
+    }).catch(() => null);
+  }
+
   if (analysis.conversationalReply) {
     return analysis.conversationalReply;
   }

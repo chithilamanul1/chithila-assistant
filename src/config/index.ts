@@ -19,10 +19,10 @@ const envSchema = z.object({
 
   OPENROUTER_API_KEY: z.string().default("mock-openrouter-key"),
   OPENROUTER_BASE_URL: z.string().default("https://openrouter.ai/api/v1"),
-  OPENROUTER_DEFAULT_MODEL: z.string().default("google/gemini-2.0-flash-001"),
-  OPENROUTER_FALLBACK_MODEL: z.string().default("openai/gpt-4o-mini"),
-  OPENROUTER_VISION_MODEL: z.string().default("google/gemini-2.0-flash-001"),
-  OPENROUTER_EMBEDDING_MODEL: z.string().default("openai/text-embedding-3-small"),
+  OPENROUTER_DEFAULT_MODEL: z.string().default("google/gemini-3.8-flash"),
+  OPENROUTER_FALLBACK_MODEL: z.string().default("deepseek/deepseek-v4.1-flash-1214"),
+  OPENROUTER_VISION_MODEL: z.string().default("google/gemini-3.8-flash"),
+  OPENROUTER_EMBEDDING_MODEL: z.string().default("qwen/qwen3-embedding-8b"),
 
   ADMIN_WA_JIDS: z.string().default(""),
   IGNORE_FROM_ME: z.enum(["true", "false"]).default("true").transform((v) => v === "true"),
