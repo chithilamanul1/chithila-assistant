@@ -48,6 +48,7 @@ import { sendAirforcePassEmail } from "./airforceEmail";
 import { readStoredFile, saveStoredFile } from "./storage";
 import { sendEvolutionMedia, sendEvolutionWhatsApp, sendEvolutionWhatsAppVoice } from "./evolution";
 import { canonicalSriLankaNumber } from "./notify";
+import { detectPromptInjection, sanitizeOutgoingReply } from "./promptGuard";
 import { buildRefLookupBundles } from "./refMatcher";
 import {
   buildDefaultInvoicePayload,
@@ -488,6 +489,19 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     console.log(`[IGNORED NON-ADMIN WA MESSAGE] Sender: ${senderNumber}, message: "${text}"`);
     return { handled: true, ignored: "unauthorized_sender" };
   }
+
+  // 4b. Prompt Injection & Secret-Exfiltration Guard (block jailbreak / override specs before LLM)
+  const injectionCheck = detectPromptInjection(text);
+  if (injectionCheck.blocked) {
+    console.warn(
+      `[PROMPT GUARD BLOCKED] Sender: ${senderNumber}, reason: ${injectionCheck.reason}, len: ${text.length}`
+    );
+    await sendEvolutionWhatsApp({
+      to: senderNumber,
+      message: "Sorry, I can't process that request or share private system details.",
+    });
+    return { handled: true, ignored: `prompt_injection:${injectionCheck.reason}` };
+  }
   const isMomSender = Boolean(
     isMom ||
       senderNumber.endsWith("774139621") ||
@@ -855,7 +869,8 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
 
   // Helper to send WhatsApp text and optional Sinhala TTS voice note (if user sent voice or requested audio, and didn't forbid voice)
   const sendAssistantReply = async (messageText: string) => {
-    await sendEvolutionWhatsApp({ to: senderNumber, message: messageText });
+    const safeMessageText = sanitizeOutgoingReply(messageText);
+    await sendEvolutionWhatsApp({ to: senderNumber, message: safeMessageText });
     const isExplicitlyNoVoice =
       /\b(?:voice|audio|katha)\s*(?:message\s*)?(?:epa|danna\s*epa|ona\s*na|ewanna\s*epa|baha|naha|nathuwa)\b/i.test(text) ||
       /\b(?:type\s*karala|text\s*message|type\s*karapu)\b/i.test(text) ||
