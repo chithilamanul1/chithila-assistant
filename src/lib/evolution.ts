@@ -824,7 +824,7 @@ export async function sendEvolutionWhatsAppVoice(params: EvolutionSendVoiceParam
         },
         body: JSON.stringify({
           number: targetNumber,
-          audio: dataUri,
+          audio: base64Audio,
           delay: params.delay || 800,
           encoding: true,
         }),

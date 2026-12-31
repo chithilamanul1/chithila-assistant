@@ -101,7 +101,8 @@ export interface AssistantProcessResult {
  * Checks whether the incoming phone number is authorized to use the assistant.
  */
 export async function isAllowlistedSender(phone: string): Promise<{ authorized: boolean; user?: PortalUser | null; isDad?: boolean; isMom?: boolean }> {
-  const clean = canonicalSriLankaNumber(phone) || phone.replace(/\D/g, "");
+  const withoutDeviceSuffix = phone.replace(/@.*$/, "").replace(/:\d+$/, "");
+  const clean = canonicalSriLankaNumber(withoutDeviceSuffix) || withoutDeviceSuffix.replace(/\D/g, "");
   if (!clean) return { authorized: false };
 
   // 1. Environment overrides checked FIRST (fast, reliable, zero db dependency)
