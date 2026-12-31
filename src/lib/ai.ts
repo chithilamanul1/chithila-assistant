@@ -290,6 +290,7 @@ export interface AssistantParsedAction {
     expensePeriod?: "TODAY" | "THIS_MONTH" | "LAST_MONTH" | null;
     expenseTitle?: string | null;
     replyText?: string | null;
+    refNumber?: string | null;
     needsQuestions?: boolean | null;
     teamReminders?: TeamReminderParam[] | null;
   };
@@ -536,9 +537,11 @@ CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
   - "Chithila invoice ekak hadanna, customer: MAS Holdings, vehicle: WP PP-8993, route: BIA to Biyagama, amount: 45000"
   - "transport invoice MAS 45000 BIA to Katunayake"
   - "invoice ekak hadanna Hayleys Free Zone lorry 4239 amount 65000 from Colombo to Seeduwa"
+  - "chithila invoice client: Hayleys, amount: 65000, lorry 4239, ref 19"
   CRITICAL EXTRACTION RULES:
   - Extract customer (or clientName): exact customer name. NEVER default to "MAS Holdings" if another customer is given!
-  - Extract vehicleNumber: e.g. "WP PP - 4239", "WP PP - 8993", or 4-digit lorry number.
+  - Extract vehicleNumber: MUST extract whatever lorry / vehicle is mentioned (e.g. "4239", "WP PP - 4239", "1694", "DAC-1694", "4560", "LY-4560", "8993", "WP PP - 8993"). CRITICAL: NEVER default vehicleNumber to "WP PP - 8993" if another lorry/vehicle is mentioned! If no vehicle is mentioned, leave as null.
+  - Extract refNumber: system transport reference number if specified (e.g. "H.F.Z - 019", "REF 19", "19", "ref no 20"). If not specified, leave null.
   - Extract startingPoint and destination (e.g. "Colombo", "Seeduwa", "BIA", "Biyagama").
   - Extract totalLkr: exact numeric amount in LKR.
 
@@ -598,6 +601,7 @@ Analyze the message and classify the intent into strict JSON with the following 
     "expenseMember": "ME" | "MOM" | "DAD" | "HOME" | "ALL" | null,
     "expensePeriod": "TODAY" | "THIS_MONTH" | "LAST_MONTH" | null,
     "expenseTitle": string | null,
+    "refNumber": string | null,
     "replyText": string | null,
     "teamReminders": [
       {

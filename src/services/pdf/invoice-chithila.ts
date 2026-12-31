@@ -13,6 +13,7 @@ export interface ChithilaInvoiceData {
   date?: string; // YYYY-MM-DD
   customerName: string;
   customerPhone?: string;
+  refNo?: string; // Transport Ref No (e.g. H.F.Z - 019 or Ref 19 according to system)
   vehicleType: string; // Container 40 ft, Container 20 ft, Full body Truck 16.5 ft, 14.5 ft, 12.5 ft, Dimo Batta, etc.
   vehicleNo: string;
   startingPoint: string;
@@ -29,6 +30,7 @@ export interface ChithilaInvoiceResult {
   pdfBuffer: Buffer;
   fileName: string;
   invoiceNo: string;
+  refNo: string;
   totalLkr: number;
 }
 
@@ -46,6 +48,7 @@ export async function generateChithilaInvoicePdf(data: ChithilaInvoiceData): Pro
 
   const formattedDate = data.date || new Date().toISOString().split("T")[0];
   const invoiceNumber = data.invoiceNo || `CTS-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+  const refNumber = data.refNo || "H.F.Z - 019";
 
   // Default items if only total was provided
   const items: ChithilaInvoiceItem[] = (data.items && data.items.length > 0)
@@ -126,9 +129,9 @@ export async function generateChithilaInvoicePdf(data: ChithilaInvoiceData): Pro
   // 2. Invoice Title & Meta Box
   page.drawRectangle({
     x: 45,
-    y: 685,
+    y: 680,
     width: 505,
-    height: 36,
+    height: 44,
     color: bgHeader,
     borderColor: primaryColor,
     borderWidth: 0.8,
@@ -143,23 +146,31 @@ export async function generateChithilaInvoicePdf(data: ChithilaInvoiceData): Pro
   });
 
   page.drawText(`Invoice No: ${invoiceNumber}`, {
-    x: 390,
-    y: 704,
-    size: 9.5,
+    x: 375,
+    y: 710,
+    size: 9,
     font: fontBold,
     color: textColor,
   });
 
+  page.drawText(`Transport Ref No: ${refNumber}`, {
+    x: 375,
+    y: 697,
+    size: 9,
+    font: fontBold,
+    color: secondaryColor,
+  });
+
   page.drawText(`Date: ${formattedDate}`, {
-    x: 390,
-    y: 690,
-    size: 9.5,
+    x: 375,
+    y: 685,
+    size: 8.5,
     font: fontRegular,
     color: textColor,
   });
 
   // 3. Two-Column Details (Customer & Route/Vehicle)
-  const boxTop = 670;
+  const boxTop = 665;
   // Left Box: Customer Details
   page.drawRectangle({
     x: 45,
@@ -246,17 +257,25 @@ export async function generateChithilaInvoicePdf(data: ChithilaInvoiceData): Pro
     color: primaryColor,
   });
 
-  page.drawText(`Vehicle Type: ${data.vehicleType}`, {
+  page.drawText(`Transport Ref No: ${refNumber}`, {
     x: 315,
-    y: boxTop - 38,
+    y: boxTop - 34,
+    size: 9,
+    font: fontBold,
+    color: secondaryColor,
+  });
+
+  page.drawText(`Vehicle No: ${data.vehicleNo}`, {
+    x: 315,
+    y: boxTop - 50,
     size: 9.5,
     font: fontBold,
     color: textColor,
   });
 
-  page.drawText(`Vehicle No: ${data.vehicleNo}`, {
+  page.drawText(`Vehicle Type: ${data.vehicleType}`, {
     x: 315,
-    y: boxTop - 54,
+    y: boxTop - 66,
     size: 9,
     font: fontRegular,
     color: textColor,
@@ -264,7 +283,7 @@ export async function generateChithilaInvoicePdf(data: ChithilaInvoiceData): Pro
 
   page.drawText(`Driver Name: ${data.driverName || "Assigned Driver"}`, {
     x: 315,
-    y: boxTop - 70,
+    y: boxTop - 82,
     size: 9,
     font: fontRegular,
     color: textColor,
@@ -418,13 +437,15 @@ export async function generateChithilaInvoicePdf(data: ChithilaInvoiceData): Pro
   const pdfBytes = await doc.save();
   const pdfBuffer = Buffer.from(pdfBytes);
   const pdfBase64 = pdfBuffer.toString("base64");
-  const fileName = `Invoice_${invoiceNumber}_${data.customerName.replace(/\s+/g, "_")}.pdf`;
+  const cleanRef = refNumber.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const fileName = `Invoice_${cleanRef}_${invoiceNumber}_${data.customerName.replace(/\s+/g, "_")}.pdf`;
 
   return {
     pdfBase64,
     pdfBuffer,
     fileName,
     invoiceNo: invoiceNumber,
+    refNo: refNumber,
     totalLkr: calculatedTotal,
   };
 }

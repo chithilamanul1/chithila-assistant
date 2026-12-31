@@ -10,6 +10,7 @@ import {
   syncChithilaInvoiceToPortal,
   syncAirForcePassToPortal,
 } from "../../services/portal-sync";
+import { getNextTransportRefSuggestion, formatTransportRef } from "../../lib/db";
 
 export const generateChithilaInvoiceTool: AgentTool = {
   name: "generate_chithila_invoice",
@@ -27,13 +28,26 @@ export const generateChithilaInvoiceTool: AgentTool = {
     driver_name: z.string().optional().describe("Driver assigned to trip"),
     cleaner: z.string().optional().describe("Cleaner or assistant name"),
     remarks: z.string().optional().describe("Special remarks or trip notes"),
+    ref_no: z.string().optional().describe("Transport Ref No according to the system (e.g., 'H.F.Z - 019' or '19'). If omitted, next system sequence is used."),
     date: z.string().optional().describe("Invoice date in YYYY-MM-DD (defaults to today)"),
   }),
   execute: async (args, context) => {
     try {
+      let finalRefNo = args.ref_no?.trim();
+      if (!finalRefNo) {
+        const suggestion = await getNextTransportRefSuggestion().catch(() => ({ seq: 19, refNo: "H.F.Z - 019" }));
+        finalRefNo = suggestion.refNo;
+      } else {
+        const m = finalRefNo.match(/\b(\d{1,4})\b/);
+        if (m) {
+          finalRefNo = formatTransportRef(parseInt(m[1], 10));
+        }
+      }
+
       const result = await generateChithilaInvoicePdf({
         customerName: args.customer_name,
         customerPhone: args.customer_phone,
+        refNo: finalRefNo,
         vehicleType: args.vehicle_type,
         vehicleNo: args.vehicle_no,
         startingPoint: args.starting_point,
@@ -52,12 +66,13 @@ export const generateChithilaInvoiceTool: AgentTool = {
         mediatype: "document",
         mimetype: "application/pdf",
         fileName: result.fileName,
-        caption: `📄 Invoice ${result.invoiceNo} for ${args.customer_name} (LKR ${result.totalLkr.toLocaleString('en-LK')}) - Chithila Transport Service`,
+        caption: `📄 Invoice ${result.invoiceNo} | Ref: ${result.refNo} for ${args.customer_name} (LKR ${result.totalLkr.toLocaleString('en-LK')}) - Chithila Transport Service`,
       });
 
       // Sync to Chithila PO Portal Dashboard & Trip Hires
       const portalSync = await syncChithilaInvoiceToPortal({
         invoiceNo: result.invoiceNo,
+        refNo: result.refNo,
         customerName: args.customer_name,
         customerPhone: args.customer_phone,
         vehicleType: args.vehicle_type,

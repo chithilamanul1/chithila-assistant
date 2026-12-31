@@ -1,8 +1,10 @@
 import { query } from "../db/client";
 import { getMongoDb } from "../lib/mongo";
+import { advanceTransportRefIfUsed } from "../lib/db";
 
 export interface ChithilaInvoiceSyncParams {
   invoiceNo: string;
+  refNo?: string;
   customerName: string;
   customerPhone?: string;
   vehicleType: string;
@@ -14,7 +16,7 @@ export interface ChithilaInvoiceSyncParams {
   cleaner?: string;
   remarks?: string;
   date?: string;
-  fileName: string;
+  fileName?: string;
 }
 
 export interface AirforcePassSyncParams {
@@ -40,7 +42,10 @@ export async function syncChithilaInvoiceToPortal(params: ChithilaInvoiceSyncPar
   const poNumber = `CTS-${params.invoiceNo}`;
   const nowIso = new Date().toISOString();
   const tripDate = params.date || nowIso.split("T")[0];
-  const noteText = `Customer: ${params.customerName} | Route: ${params.startingPoint} -> ${params.destination} | Vehicle: ${params.vehicleType} (${params.vehicleNo})${params.driverName ? ` | Driver: ${params.driverName}` : ""}`;
+  const transportRefNo = params.refNo || params.invoiceNo;
+  const noteText = `Ref: ${transportRefNo} | Customer: ${params.customerName} | Route: ${params.startingPoint} -> ${params.destination} | Vehicle: ${params.vehicleType} (${params.vehicleNo})${params.driverName ? ` | Driver: ${params.driverName}` : ""}`;
+
+  await advanceTransportRefIfUsed(transportRefNo).catch(() => undefined);
 
   let pgSuccess = false;
   let mongoSuccess = false;
@@ -105,7 +110,7 @@ export async function syncChithilaInvoiceToPortal(params: ChithilaInvoiceSyncPar
       )
       ON CONFLICT DO NOTHING`,
       [
-        params.invoiceNo,
+        transportRefNo,
         tripDate,
         params.vehicleNo.toUpperCase(),
         params.customerName,
@@ -131,14 +136,14 @@ export async function syncChithilaInvoiceToPortal(params: ChithilaInvoiceSyncPar
           $set: {
             po_number: poNumber,
             vendor: "CHITHILA TRANSPORT",
-            ref_no: params.invoiceNo,
+            ref_no: transportRefNo,
             vehicle_no: params.vehicleNo.toUpperCase(),
             status: "DOCS_STAGED",
             notes: noteText,
             invoice_number: params.invoiceNo,
             invoice_amount: params.totalLkr,
             payment_status: "INVOICED",
-            transport_ref_no: params.invoiceNo,
+            transport_ref_no: transportRefNo,
             updated_at: nowIso,
           },
           $setOnInsert: {
@@ -150,10 +155,10 @@ export async function syncChithilaInvoiceToPortal(params: ChithilaInvoiceSyncPar
       );
 
       await mongo.collection("trip_hires").updateOne(
-        { transport_ref_no: params.invoiceNo },
+        { transport_ref_no: transportRefNo },
         {
           $set: {
-            transport_ref_no: params.invoiceNo,
+            transport_ref_no: transportRefNo,
             trip_date: tripDate,
             vehicle_no: params.vehicleNo.toUpperCase(),
             shipper: params.customerName,

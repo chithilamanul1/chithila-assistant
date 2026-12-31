@@ -35,7 +35,8 @@ test("PDF Generation: Chithila Transport Commercial Invoice", async () => {
 
   assert.ok(result.pdfBuffer.length > 1000, "PDF buffer must be non-empty");
   assert.equal(result.totalLkr, 48500);
-  assert.match(result.fileName, /Invoice_CTS-/);
+  assert.ok(result.refNo, "Ref No must be present");
+  assert.match(result.fileName, /CTS-/);
 });
 
 test("PDF Generation: Seranex Digital Technology Invoice", async () => {

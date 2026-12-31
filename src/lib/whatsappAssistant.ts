@@ -14,6 +14,7 @@ import {
   listAirforcePasses,
   listPORequests,
   listTripHires,
+  updateTripHire,
   listUsers,
   logAudit,
   recordWaMessage,
@@ -30,6 +31,10 @@ import {
   getFamilyExpenseDailySummary,
   listFamilyExpenses,
   findLatestMemoryWithMedia,
+  getNextTransportRefSuggestion,
+  advanceTransportRefIfUsed,
+  formatTransportRef,
+  doesTransportRefMatch,
 } from "./db";
 import { generateAirForcePassPdf } from "./airforcePassPdf";
 import { sendAirforcePassEmail } from "./airforceEmail";
@@ -53,6 +58,7 @@ import {
   type PriceItem,
 } from "../services/pdf";
 import { openRouterService } from "../services/openrouter";
+import { syncChithilaInvoiceToPortal } from "../services/portal-sync";
 import { dispatchPoDocuments } from "./poDispatch";
 import {
   parseSecondBrainIntent,
@@ -337,6 +343,89 @@ async function handleImmediatePassGeneration(params: {
 }
 
 /**
+ * Resolves and formats a Chithila Transport vehicle number from natural text.
+ * Correctly identifies fleet lorries (4239, 1694, 4560, 8993) and plate numbers,
+ * preventing accidental lock onto default 8993.
+ */
+export function resolveChithilaVehicleNumber(text: string, fallback?: string): string | null {
+  if (!text) return fallback || null;
+  const t = text.trim();
+
+  // 1. Explicit fleet plate matches
+  if (/\b(?:41\s*[-/]?\s*4239|dae\s*[-/]?\s*4239|wp\s*pp\s*[-/]?\s*4239|pp\s*[-/]?\s*4239)\b/i.test(t)) {
+    return "WP PP - 4239";
+  }
+  if (/\b(?:wp\s*dac\s*[-/]?\s*1694|dac\s*[-/]?\s*1694)\b/i.test(t)) {
+    return "WP DAC - 1694";
+  }
+  if (/\b(?:wp\s*ly\s*[-/]?\s*4560|ly\s*[-/]?\s*4560)\b/i.test(t)) {
+    return "WP LY - 4560";
+  }
+  if (/\b(?:wp\s*pp\s*[-/]?\s*8993|pp\s*[-/]?\s*8993)\b/i.test(t)) {
+    return "WP PP - 8993";
+  }
+
+  // 2. Direct mention of specific known fleet 4-digit numbers
+  if (/\b4239\b/.test(t)) return "WP PP - 4239";
+  if (/\b1694\b/.test(t)) return "WP DAC - 1694";
+  if (/\b4560\b/.test(t)) return "WP LY - 4560";
+  if (/\b8993\b/.test(t)) return "WP PP - 8993";
+
+  // 3. Structured vehicle registration pattern: e.g. WP PP - 1234, WP DAC - 5678, WP LY - 9012, 41-1234, DAE-1234
+  const fullPlateMatch =
+    t.match(/\b([a-zA-Z]{1,3}\s*[-/]?\s*[a-zA-Z]{1,3}\s*[-/]?\s*\d{4})\b/i) ||
+    t.match(/\b(\d{2,3}\s*[-/]?\s*\d{4})\b/i);
+  if (fullPlateMatch) {
+    return fullPlateMatch[1].toUpperCase().replace(/\s*[-/]\s*/g, " - ").trim();
+  }
+
+  // 4. Keyword context e.g. "lorry: 5542", "wahane 1234", "vehicle no 4239", "lorry eka 4239"
+  const keywordMatch = t.match(
+    /(?:lorry|vehicle|wahane|truck|van|plate)\s*(?:no|number|eka)?\s*[:=\-]?\s*([A-Za-z0-9\s\-]+?)(?:,|\.|\n|\bto\b|\bamount\b|\brs\b|\blkr\b|$)/i
+  );
+  if (keywordMatch) {
+    const vStr = keywordMatch[1].trim();
+    const fourDigits = vStr.match(/\b(\d{4})\b/);
+    if (fourDigits) {
+      if (fourDigits[1] === "4239") return "WP PP - 4239";
+      if (fourDigits[1] === "1694") return "WP DAC - 1694";
+      if (fourDigits[1] === "4560") return "WP LY - 4560";
+      if (fourDigits[1] === "8993") return "WP PP - 8993";
+      return `WP PP - ${fourDigits[1]}`;
+    }
+    if (vStr.length >= 4 && vStr.length <= 15) return vStr.toUpperCase();
+  }
+
+  // 5. Any standalone 4-digit number that is not a calendar year or monetary amount
+  const anyFour = t.match(/\b([0-9]{4})\b/g);
+  if (anyFour) {
+    for (const num of anyFour) {
+      if (num === "2024" || num === "2025" || num === "2026" || num === "2027") continue;
+      if (num === "4239") return "WP PP - 4239";
+      if (num === "1694") return "WP DAC - 1694";
+      if (num === "4560") return "WP LY - 4560";
+      if (num === "8993") return "WP PP - 8993";
+      return `WP PP - ${num}`;
+    }
+  }
+
+  return fallback || null;
+}
+
+/**
+ * Resolves or normalizes a Transport Ref number according to the system (e.g. H.F.Z - 019).
+ */
+export function resolveTransportRefNumber(text: string): string | null {
+  if (!text) return null;
+  const m = text.match(/\b(?:h\.?f\.?z\.?\s*[-]?\s*|ref(?:erence)?\s*(?:no|num|number)?\s*[:=\-]?\s*)(\d{1,4})\b/i);
+  if (m) {
+    const seq = parseInt(m[1], 10);
+    return formatTransportRef(seq);
+  }
+  return null;
+}
+
+/**
  * Main entry point for processing inbound WhatsApp messages
  */
 export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage): Promise<AssistantProcessResult> {
@@ -614,6 +703,22 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
           });
         }
 
+        // Advance transport ref sequence and sync to portal if ref is present
+        if (invoicePayload.transport_ref_no) {
+          await advanceTransportRefIfUsed(invoicePayload.transport_ref_no).catch(() => undefined);
+        }
+        await syncChithilaInvoiceToPortal({
+          invoiceNo: invoicePayload.invoice_no,
+          refNo: invoicePayload.transport_ref_no,
+          customerName: (invoicePayload.bill_to || invoicePayload.shipper || "").split("\n")[0] || "Client",
+          vehicleType: "Container 40 ft",
+          vehicleNo: invoicePayload.vehicle_no,
+          startingPoint: invoicePayload.transport_from || "BIA",
+          destination: invoicePayload.transport_to || "Biyagama",
+          totalLkr: totalBalance,
+          fileName,
+        }).catch((err) => console.error("[Sync Direct Invoice Confirmed]", err));
+
         // 4. Log audit
         await logAudit({
           actor_id: user?.id || senderNumber,
@@ -769,6 +874,86 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       if (qReply) {
         await sendAssistantReply(qReply);
         return { handled: true, replyText: qReply };
+      }
+    }
+  }
+
+  // -------------------------------------------------------------
+  // FAST-PATH 3B: Change/Update Vehicle Number on Chithila Invoice / Trip Hire
+  // e.g. "lorry eka 4239 karanna", "vehicle eka 4239 karanna", "change vehicle number to 4239",
+  // "lorry eka 4239 karala invoice eka aye ewanna", "vehicle number 4239 karala invoice hadanna"
+  // -------------------------------------------------------------
+  const isVehicleChangeRequest =
+    (lower.includes("vehicle") || lower.includes("lorry") || lower.includes("wahane") || lower.includes("plate")) &&
+    (lower.includes("change") || lower.includes("karanna") || lower.includes("wenas") || lower.includes("update") || lower.includes("maru") || lower.includes("danna")) &&
+    Boolean(resolveChithilaVehicleNumber(text));
+
+  if (isVehicleChangeRequest) {
+    const newVehicle = resolveChithilaVehicleNumber(text);
+    if (newVehicle) {
+      const specifiedRef = resolveTransportRefNumber(text);
+      const hires = await listTripHires("ALL").catch(() => []);
+      let targetHire = null;
+      if (specifiedRef) {
+        targetHire = hires.find((h) => doesTransportRefMatch(h.transport_ref_no, specifiedRef));
+      }
+      if (!targetHire && hires.length > 0) {
+        targetHire = hires[0]; // Most recent trip hire
+      }
+
+      if (targetHire) {
+        await updateTripHire(targetHire.id, { vehicle_no: newVehicle }).catch((err) => console.warn("[Update Hire Vehicle]", err));
+
+        const targetRef = targetHire.transport_ref_no || (await getNextTransportRefSuggestion()).refNo;
+        const cust = targetHire.shipper || "MAS Holdings";
+        const startP = targetHire.transport_from || "BIA";
+        const dest = targetHire.transport_to || "Biyagama";
+        const amt = targetHire.transport_charge || 45000;
+
+        const chithilaInvResult = await generateChithilaTransportInvoicePdf({
+          customerName: cust,
+          refNo: targetRef,
+          vehicleNo: newVehicle,
+          vehicleType: "Container 40 ft",
+          startingPoint: startP,
+          destination: dest,
+          totalLkr: amt,
+        });
+
+        await syncChithilaInvoiceToPortal({
+          invoiceNo: chithilaInvResult.invoiceNo,
+          refNo: targetRef,
+          customerName: cust,
+          vehicleType: "Container 40 ft",
+          vehicleNo: newVehicle,
+          startingPoint: startP,
+          destination: dest,
+          totalLkr: amt,
+          fileName: chithilaInvResult.fileName,
+        }).catch((err) => console.error("[Vehicle Change Sync Error]", err));
+
+        await sendEvolutionMedia({
+          to: senderNumber,
+          mediaBuffer: chithilaInvResult.pdfBuffer,
+          fileName: chithilaInvResult.fileName,
+          caption: `🚚 *Updated Chithila Transport Invoice* — Vehicle changed to *${newVehicle}* | Ref: ${targetRef}`,
+          mimeType: "application/pdf",
+        });
+
+        const reply =
+          `🚚 *Vehicle Number Updated & Invoice Re-issued!*\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `• *Ref No:* ${targetRef}\n` +
+          `• *Invoice No:* ${chithilaInvResult.invoiceNo}\n` +
+          `• *Customer:* ${cust}\n` +
+          `• *New Vehicle:* ${newVehicle}\n` +
+          `• *Route:* ${startP} ➔ ${dest}\n` +
+          `• *Amount:* LKR ${amt.toLocaleString("en-US")}\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `Updated Invoice PDF with lorry *${newVehicle}* sent directly above!`;
+
+        await sendAssistantReply(reply);
+        return { handled: true, replyText: reply, sentMedia: true };
       }
     }
   }
@@ -1457,11 +1642,14 @@ Return ONLY valid JSON matching this schema:
     if (aiResult.action === "CHITHILA_INVOICE") {
       const p = aiResult.params;
       let customerName = p.customer || p.clientName || "";
-      let vehicleNo = p.vehicleNumber || "";
       let vehicleType = p.vehicleType || "Container 40 ft";
       let startingPoint = p.startingPoint || "";
       let destination = p.destination || "";
       let totalAmount = p.totalLkr || 0;
+
+      // Extract raw vehicle mention first, overriding any generic AI default
+      const rawVehicle = resolveChithilaVehicleNumber(text);
+      let vehicleNo = rawVehicle || resolveChithilaVehicleNumber(p.vehicleNumber || "") || p.vehicleNumber || "";
 
       // Fallback extraction from raw text
       if (!totalAmount) {
@@ -1477,7 +1665,7 @@ Return ONLY valid JSON matching this schema:
                      text.match(/\b(?:wp\s*)?(?:[a-z]{1,3}\s*[-]?\s*)?(\d{4})\b/i);
         if (vehM) {
           const digits = (vehM[1].match(/\d{4}/) || [vehM[1]])[0];
-          vehicleNo = `WP PP - ${digits}`;
+          vehicleNo = resolveChithilaVehicleNumber(digits) || `WP PP - ${digits}`;
         }
       }
       if (!startingPoint || !destination) {
@@ -1494,8 +1682,17 @@ Return ONLY valid JSON matching this schema:
       destination = destination || "Biyagama";
       totalAmount = totalAmount || 45000;
 
+      // Resolve Transport Ref No according to system (e.g. H.F.Z - 019)
+      let finalRefNo = resolveTransportRefNumber(text) || (p.refNumber ? resolveTransportRefNumber(p.refNumber) : null);
+      if (!finalRefNo) {
+        const suggestion = await getNextTransportRefSuggestion().catch(() => ({ seq: 19, refNo: "H.F.Z - 019" }));
+        finalRefNo = suggestion.refNo;
+      }
+      await advanceTransportRefIfUsed(finalRefNo).catch(() => undefined);
+
       const chithilaInvResult = await generateChithilaTransportInvoicePdf({
         customerName,
+        refNo: finalRefNo,
         vehicleNo,
         vehicleType,
         startingPoint,
@@ -1504,17 +1701,31 @@ Return ONLY valid JSON matching this schema:
         totalLkr: totalAmount,
       });
 
+      await syncChithilaInvoiceToPortal({
+        invoiceNo: chithilaInvResult.invoiceNo,
+        refNo: finalRefNo,
+        customerName,
+        vehicleType,
+        vehicleNo,
+        startingPoint,
+        destination,
+        driverName: p.driverName || undefined,
+        totalLkr: totalAmount,
+        fileName: chithilaInvResult.fileName,
+      }).catch((err) => console.error("[Chithila Invoice Sync Error]", err));
+
       await sendEvolutionMedia({
         to: senderNumber,
         mediaBuffer: chithilaInvResult.pdfBuffer,
         fileName: chithilaInvResult.fileName,
-        caption: `🚚 *Chithila Transport Invoice* — ${customerName} | LKR ${totalAmount.toLocaleString("en-US")}`,
+        caption: `🚚 *Chithila Transport Invoice* — ${customerName} | Ref: ${finalRefNo} | LKR ${totalAmount.toLocaleString("en-US")}`,
         mimeType: "application/pdf",
       });
 
       const reply =
         `🚚 *Chithila Transport Invoice Generated!*\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *Ref No:* ${finalRefNo}\n` +
         `• *Invoice No:* ${chithilaInvResult.invoiceNo}\n` +
         `• *Customer:* ${customerName}\n` +
         `• *Route:* ${startingPoint} ➔ ${destination}\n` +
@@ -2525,13 +2736,26 @@ Return ONLY valid JSON matching this schema:
     const fromLoc = routeParts[0]?.trim() || "BIA";
     const toLoc = routeParts[1]?.trim() || "Biyagama";
 
-    if (!vehicleNo) {
+    // Resolve Vehicle Number properly using fleet patterns
+    const rawVeh = resolveChithilaVehicleNumber(text);
+    if (rawVeh) {
+      vehicleNo = rawVeh;
+    } else if (vehicleNo) {
+      vehicleNo = resolveChithilaVehicleNumber(vehicleNo) || vehicleNo;
+    } else {
       const vDigits = (vehMatch ? vehMatch[1] : text).match(/\b(\d{4})\b/);
       if (vDigits) {
-        vehicleNo = `WP PP - ${vDigits[1]}`;
+        vehicleNo = resolveChithilaVehicleNumber(vDigits[1]) || `WP PP - ${vDigits[1]}`;
       } else {
         vehicleNo = "WP PP - 8993";
       }
+    }
+
+    // Resolve Transport Ref No according to system (e.g. H.F.Z - 019)
+    let finalRefNo = resolveTransportRefNumber(text);
+    if (!finalRefNo) {
+      const suggestion = await getNextTransportRefSuggestion().catch(() => ({ seq: 19, refNo: "H.F.Z - 019" }));
+      finalRefNo = suggestion.refNo;
     }
 
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -2540,12 +2764,13 @@ Return ONLY valid JSON matching this schema:
     const settings = await getCompanySettings().catch(() => null);
     const basePayload = buildDefaultInvoicePayload({
       settings,
-      suggestedRefNo: `CTS-${new Date().getFullYear()}`,
+      suggestedRefNo: finalRefNo,
     });
 
     const directInvoiceData: InvoicePayload = {
       ...basePayload,
       invoice_no: invNumber,
+      transport_ref_no: finalRefNo,
       invoice_date: todayStr,
       shipper: clientName,
       bill_to: `${clientName}\nSRI LANKA`,
@@ -2574,6 +2799,7 @@ Return ONLY valid JSON matching this schema:
     const directPrompt =
       `🧾 *Chithila Transport Invoice Draft*\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
+      `• *Ref No:* ${finalRefNo}\n` +
       `• *Invoice No:* ${invNumber}\n` +
       `• *Client:* ${clientName}\n` +
       `• *Amount:* LKR ${amountNum.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
