@@ -820,10 +820,10 @@ export async function executeSecondBrainCommand(params: {
     );
   }
 
-  // 3.6 MEDITATE & FOCUS MODE (Memorae Box Breathing 4-4-4-4)
+  // 3.6 MEDITATE & FOCUS MODE (Sera Box Breathing 4-4-4-4)
   if (intent.intent === "MEDITATE_MODE") {
     return (
-      `🧘 *Memorae Focus & Meditate Mode* (Box Breathing)\n` +
+      `🧘 *Sera Focus & Meditate Mode* (Box Breathing)\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `මචං, මහන්සි නම් හෝ stress එකක් දැනෙනවා නම් තත්පර කීපයකට ඇස් දෙක පියාගෙන මේ 4-4-4-4 Box Breathing එක කරමු:\n\n` +
       `1. 🌬️ *Inhale (හුස්ම ගන්න)* — තත්පර 4ක්\n` +
@@ -1104,7 +1104,7 @@ export async function executeSecondBrainCommand(params: {
   if (intent.intent === "AUTOPILOT_VIEW") {
     const rules = await listAutopilotRules(userIdOrPhone);
     let reply =
-      `⚡ *Autopilot Rules Engine (Memorae Smart Automations)*\n` +
+      `⚡ *Sera Autopilot Rules Engine*\n` +
       `━━━━━━━━━━━━━━━━━━━━\n`;
 
     for (const r of rules) {
@@ -1232,7 +1232,7 @@ export async function synthesizeMemoraeRecallWithAI(params: {
   ).trim();
 
   const prompt =
-    `You are the Memorae personal Second Brain AI for ${params.userName} in Sri Lanka.\n` +
+    `You are "Sera", the personal Second Brain AI for ${params.userName} in Sri Lanka.\n` +
     `The user asked: "${params.query}".\n` +
     `Here are the relevant stored memories from their second brain:\n` +
     params.memories.map((m) => `- ${m}`).join("\n") +

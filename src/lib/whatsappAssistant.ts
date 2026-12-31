@@ -3181,11 +3181,24 @@ export function generateFriendlyAssistantResponse(text: string, senderName?: str
   const isMom = Boolean(senderName?.toLowerCase().includes("mom") || senderName?.toLowerCase().includes("amma"));
   const isDad = Boolean(senderName?.toLowerCase().includes("dad") || senderName?.toLowerCase().includes("thaththa"));
 
+  // 0. Identity query ("who are you", "oya kauda", "kauda oya", "nama mokakda", "your name")
+  if (
+    /^(who\s*are\s*you|oya\s*kauda|kauda\s*oya|nama\s*mokakda|oyage\s*nama|what\s*is\s*your\s*name)\b/i.test(lower) ||
+    lower.includes("oya kauruda") ||
+    lower.includes("ඔයා කවුද") ||
+    lower.includes("ඔයාගේ නම")
+  ) {
+    if (isMom) {
+      return `අම්මේ, මම සේරා (Sera)! ☁️💜 අම්මාගේ දෛනික වැඩ, කාලසටහන්, බඩු ලැයිස්තු සහ මතක් කිරීම් පිළිවෙලට ලෑස්ති කරලා දෙන අම්මාගේ පෞද්ගලික Second Brain සහායිකාව. අම්මාට මගෙන් ඕනෑම උදව්වක් ලබාගන්න පුළුවන්! 😊`;
+    }
+    return `Mama Sera! ☁️💜 Oyaage personal Second Brain and logistics assistant. Wada tika schedule karanna, reminders daanna, lists hadanna, wiyadam note karanna saha lorry passes/invoices hadanna mama innawa! Monawada ada api karanne? 🚀`;
+  }
+
   // 1. Explicit Help query
   if (lower === "help" || lower === "menu" || lower === "commands" || lower === "?") {
     if (isMom) {
       return (
-        `🌸 *අම්මාගේ Second Brain සහායක*\n\n` +
+        `🌸 *සේරා (Sera) — අම්මාගේ Second Brain සහායක* 🌸\n\n` +
         `අම්මේ, මට අම්මාගේ දෛනික වැඩ පහසු කරන්න මේ දේවල් කරන්න පුළුවන්:\n\n` +
         `• *කාලසටහන (Timetable):* "මට දවසේ timetable එකක් හදලා දෙන්න"\n` +
         `• *මතක් කිරීම් (Reminders):* "හෙට උදේ 9ට බෙහෙත් බොන්න මතක් කරන්න"\n` +
@@ -3196,19 +3209,20 @@ export function generateFriendlyAssistantResponse(text: string, senderName?: str
       );
     }
     return (
-      `🤖 *Seranex & Chithila Assistant Help*\n\n` +
+      `☁️ *Sera — Your Second Brain & Operations Assistant* ☁️\n\n` +
       `*🪖 Operations:*\n` +
       `• *Pass:* _Pass for Bandara 8993 tomorrow_\n` +
       `• *Ref Lookup:* _ref 019_\n` +
       `• *PO Lookup:* _po 6530010449_\n` +
       `• *Unpaid Balances:* _unpaid_\n` +
       `• *Passes History:* _passes_\n\n` +
-      `*🧠 Second Brain (Memorae-style):*\n` +
+      `*🧠 Second Brain:*\n` +
       `• *Reminders:* _Remind me Friday to renew domain_\n` +
       `• *Memories:* _Remember Nimal gave 42,000 for BIA hire_\n` +
       `• *Recall:* _What price did we give Nimal?_\n` +
       `• *Lists:* _Add diesel receipt to my list_ | _list_\n` +
       `• *Daily Briefing:* _today_ or _ada monawada thiyenne_\n` +
+      `• *Timetables:* _ko timetable eka_ | _mage wada_\n` +
       `• *Voice Notes:* Send any Sinhala voice note to hear voice replies!\n\n` +
       `Send any voice note or message anytime!`
     );
