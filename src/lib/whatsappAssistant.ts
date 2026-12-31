@@ -93,7 +93,7 @@ export interface AssistantProcessResult {
 /**
  * Checks whether the incoming phone number is authorized to use the assistant.
  */
-export async function isAllowlistedSender(phone: string): Promise<{ authorized: boolean; user?: PortalUser | null; isDad?: boolean }> {
+export async function isAllowlistedSender(phone: string): Promise<{ authorized: boolean; user?: PortalUser | null; isDad?: boolean; isMom?: boolean }> {
   const clean = canonicalSriLankaNumber(phone) || phone.replace(/\D/g, "");
   if (!clean) return { authorized: false };
 
@@ -118,7 +118,7 @@ export async function isAllowlistedSender(phone: string): Promise<{ authorized: 
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
         };
-        return { authorized: true, user: momUser, isDad: false };
+        return { authorized: true, user: momUser, isDad: false, isMom: true };
       }
       return { authorized: true, isDad: false }; // User's personal admin number
     }
@@ -129,7 +129,8 @@ export async function isAllowlistedSender(phone: string): Promise<{ authorized: 
     const user = await findUserByPhone(clean);
     if (user && user.is_active) {
       const isDad = clean.endsWith("775220563");
-      return { authorized: true, user, isDad };
+      const isMom = clean.endsWith("774139621") || user.username === "mom" || user.full_name?.toLowerCase().includes("mom");
+      return { authorized: true, user, isDad, isMom };
     }
   } catch (err) {
     console.warn("[Allowlist] findUserByPhone note:", err instanceof Error ? err.message : err);
@@ -466,11 +467,17 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
   }
 
   // 4. Verify sender allowlist (silently ignore non-authorized senders as requested)
-  const { authorized, user, isDad } = await isAllowlistedSender(senderNumber);
+  const { authorized, user, isDad, isMom } = await isAllowlistedSender(senderNumber);
   if (!authorized) {
     console.log(`[IGNORED NON-ADMIN WA MESSAGE] Sender: ${senderNumber}, message: "${text}"`);
     return { handled: true, ignored: "unauthorized_sender" };
   }
+  const isMomSender = Boolean(
+    isMom ||
+      senderNumber.endsWith("774139621") ||
+      user?.username === "mom" ||
+      user?.full_name?.toLowerCase().includes("mom")
+  );
 
   // 5. Check if user has an active pending confirmation (1 Confirm / 2 Edit / 3 Cancel)
   const pending = await getActivePendingAction(senderNumber);
@@ -810,10 +817,17 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     lower.includes("kade giya") ||
     lower.includes("call karanna");
 
-  // Helper to send WhatsApp text and optional Sinhala TTS voice note (if user sent voice or requested audio)
+  // Helper to send WhatsApp text and optional Sinhala TTS voice note (if user sent voice or requested audio, and didn't forbid voice)
   const sendAssistantReply = async (messageText: string) => {
     await sendEvolutionWhatsApp({ to: senderNumber, message: messageText });
-    if (msg.isVoiceNote || /\b(?:voice|audio|katha|sound)\b/i.test(text)) {
+    const isExplicitlyNoVoice =
+      /\b(?:voice|audio|katha)\s*(?:message\s*)?(?:epa|danna\s*epa|ona\s*na|ewanna\s*epa|baha|naha|nathuwa)\b/i.test(text) ||
+      /\b(?:type\s*karala|text\s*message|type\s*karapu)\b/i.test(text) ||
+      /voice\s*message\s*epa/i.test(text) ||
+      /වොයිස්.*එපා/i.test(text) ||
+      /ටයිප්.*එවන්න/i.test(text);
+
+    if (!isExplicitlyNoVoice && (msg.isVoiceNote || /\b(?:voice|audio|katha|sound)\b/i.test(text))) {
       generateSinhalaTTS(messageText)
         .then(async (audioBuf) => {
           if (audioBuf) {
@@ -831,7 +845,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
   // FAST-PATH 1: Explicit Menu & Help
   // -------------------------------------------------------------
   if (lower === "help" || lower === "menu" || lower === "commands" || lower === "?") {
-    const helpMsg = generateFriendlyAssistantResponse(text, user?.full_name || (isDad ? "Dad" : "User"));
+    const helpMsg = generateFriendlyAssistantResponse(text, isMomSender ? "Mom" : (user?.full_name || (isDad ? "Dad" : "User")));
     await sendAssistantReply(helpMsg);
     return { handled: true, replyText: helpMsg };
   }
@@ -968,8 +982,9 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
   try {
     aiResult = await parseAssistantBrainIntentWithAI({
       text,
-      senderName: user?.full_name || (isDad ? "Dad" : "User"),
+      senderName: isMomSender ? "Mom" : (user?.full_name || (isDad ? "Dad" : "User")),
       isDad,
+      isMom: isMomSender,
       model: settings?.openrouter_model,
     });
     console.log(`[WA AI Brain Result] Action: ${aiResult?.action}, items: ${aiResult?.items?.length}, reason: ${aiResult?.reason}`);
@@ -2156,6 +2171,11 @@ Return ONLY valid JSON matching this schema:
       return { handled: true, replyText: unpaidReply };
     }
 
+    if (aiResult.action === "TIMETABLE_GENERATE" && aiResult.params.replyText) {
+      await sendAssistantReply(aiResult.params.replyText);
+      return { handled: true, replyText: aiResult.params.replyText };
+    }
+
     if (aiResult.action === "CONVERSATIONAL_REPLY" && aiResult.params.replyText) {
       await sendAssistantReply(aiResult.params.replyText);
       return { handled: true, replyText: aiResult.params.replyText };
@@ -2319,7 +2339,12 @@ Return ONLY valid JSON matching this schema:
     let finalDriverPhone = textPhone;
 
     if (!finalDriverName || !finalNic) {
-      const aiParsed = await parseAssistantBrainIntentWithAI({ text, senderName: user?.full_name || "User", isDad });
+      const aiParsed = await parseAssistantBrainIntentWithAI({
+        text,
+        senderName: isMomSender ? "Mom" : (user?.full_name || "User"),
+        isDad,
+        isMom: isMomSender,
+      });
       if (aiParsed?.params) {
         if (!finalDriverName && aiParsed.params.driverName) {
           finalDriverName = aiParsed.params.driverName.trim();
@@ -2471,7 +2496,12 @@ Return ONLY valid JSON matching this schema:
 
     // AI entity extraction fallback if Sinhala/Singlish or natural sentence
     if (!clientName || !totalAmount) {
-      const aiParsed = await parseAssistantBrainIntentWithAI({ text, senderName: user?.full_name || "User", isDad });
+      const aiParsed = await parseAssistantBrainIntentWithAI({
+        text,
+        senderName: isMomSender ? "Mom" : (user?.full_name || "User"),
+        isDad,
+        isMom: isMomSender,
+      });
       if (aiParsed?.params) {
         if (!clientName && (aiParsed.params.clientName || aiParsed.params.customer)) {
           clientName = (aiParsed.params.clientName || aiParsed.params.customer)!.trim();
@@ -2565,7 +2595,12 @@ Return ONLY valid JSON matching this schema:
 
     // AI extraction fallback
     if (!clientName || !totalAmount) {
-      const aiParsed = await parseAssistantBrainIntentWithAI({ text, senderName: user?.full_name || "User", isDad });
+      const aiParsed = await parseAssistantBrainIntentWithAI({
+        text,
+        senderName: isMomSender ? "Mom" : (user?.full_name || "User"),
+        isDad,
+        isMom: isMomSender,
+      });
       if (aiParsed?.params) {
         if (!clientName && (aiParsed.params.clientName || aiParsed.params.customer)) {
           clientName = (aiParsed.params.clientName || aiParsed.params.customer)!.trim();
@@ -2628,7 +2663,12 @@ Return ONLY valid JSON matching this schema:
     let projectTitle = "AI Platform Engineering & Cloud Integration";
 
     if (!clientName || !totalAmount) {
-      const aiParsed = await parseAssistantBrainIntentWithAI({ text, senderName: user?.full_name || "User", isDad });
+      const aiParsed = await parseAssistantBrainIntentWithAI({
+        text,
+        senderName: isMomSender ? "Mom" : (user?.full_name || "User"),
+        isDad,
+        isMom: isMomSender,
+      });
       if (aiParsed?.params) {
         if (!clientName && (aiParsed.params.clientName || aiParsed.params.customer)) {
           clientName = (aiParsed.params.clientName || aiParsed.params.customer)!.trim();
@@ -2704,7 +2744,12 @@ Return ONLY valid JSON matching this schema:
     let vehicleNo = "";
 
     if (!clientName || !amountNum || !routeStr) {
-      const aiParsed = await parseAssistantBrainIntentWithAI({ text, senderName: user?.full_name || "User", isDad });
+      const aiParsed = await parseAssistantBrainIntentWithAI({
+        text,
+        senderName: isMomSender ? "Mom" : (user?.full_name || "User"),
+        isDad,
+        isMom: isMomSender,
+      });
       if (aiParsed?.params) {
         if (!clientName && (aiParsed.params.customer || aiParsed.params.clientName)) {
           clientName = (aiParsed.params.customer || aiParsed.params.clientName)!.trim().toUpperCase();
@@ -3071,7 +3116,7 @@ Return ONLY valid JSON matching this schema:
   }
 
   // 12. Friendly Sinhala/Singlish Conversational Assistant Fallback (Memorae Buddy Style)
-  const friendlyReply = generateFriendlyAssistantResponse(text, user?.full_name || (isDad ? "Dad" : "User"));
+  const friendlyReply = generateFriendlyAssistantResponse(text, isMomSender ? "Mom" : (user?.full_name || (isDad ? "Dad" : "User")));
   await sendAssistantReply(friendlyReply);
   return { handled: true, replyText: friendlyReply };
 }
@@ -3083,9 +3128,23 @@ Return ONLY valid JSON matching this schema:
 export function generateFriendlyAssistantResponse(text: string, senderName?: string): string {
   const clean = text.trim();
   const lower = clean.toLowerCase();
+  const isMom = Boolean(senderName?.toLowerCase().includes("mom") || senderName?.toLowerCase().includes("amma"));
+  const isDad = Boolean(senderName?.toLowerCase().includes("dad") || senderName?.toLowerCase().includes("thaththa"));
 
   // 1. Explicit Help query
   if (lower === "help" || lower === "menu" || lower === "commands" || lower === "?") {
+    if (isMom) {
+      return (
+        `🌸 *අම්මාගේ Second Brain සහායක*\n\n` +
+        `අම්මේ, මට අම්මාගේ දෛනික වැඩ පහසු කරන්න මේ දේවල් කරන්න පුළුවන්:\n\n` +
+        `• *කාලසටහන (Timetable):* "මට දවසේ timetable එකක් හදලා දෙන්න"\n` +
+        `• *මතක් කිරීම් (Reminders):* "හෙට උදේ 9ට බෙහෙත් බොන්න මතක් කරන්න"\n` +
+        `• *වියදම් සටහන් (Expenses):* "කඩේ ගියා 3500", "කරන්ට් බිල් ගෙව්වා 12000"\n` +
+        `• *බඩු ලැයිස්තු (Lists):* "ගෙදරට ගේන්න ඕන බඩු ලැයිස්තුවට පරිප්පු දාන්න"\n` +
+        `• *දවසේ සැලසුම (Daily Briefing):* "අද මොනවද තියෙන්නේ"\n\n` +
+        `අම්මාට ඕනෑම දෙයක් Voice Message එකකින් හෝ Text එකකින් එවන්න, මම පිළිවෙලට කරලා දෙන්නම්! ❤️`
+      );
+    }
     return (
       `🤖 *Seranex & Chithila Assistant Help*\n\n` +
       `*🪖 Operations:*\n` +
@@ -3117,6 +3176,14 @@ export function generateFriendlyAssistantResponse(text: string, senderName?: str
     );
   }
 
+  // Direct Timetable / Routine query
+  if (/timetable|time\s*table|schedule|කාලසටහන|routine/i.test(lower)) {
+    if (isMom) {
+      return `අම්මේ, මම අම්මාගේ දෛනික වැඩ සහ වෙලාවල් වලට අනුව පිළිවෙලට කාලසටහනක් (Time Table) සකස් කරලා දෙන්නම්. අම්මාගේ වැඩ පිළිවෙල මට එවන්න, මම පැහැදිලි ලස්සන කාලසටහනක් හදලා එවන්නම්! ❤️`;
+    }
+    return `Mata timetable eka hadala denna puluwan machan! Oya karanna thiyena wada tika saha welawal kiyanna, mama schedule ekak hadala ewannam. 📅`;
+  }
+
   // 2. Greetings & Casual affirmation
   if (
     /^(hi|hello|hey|kohomada|machan|mchn|bro|ah|oi|suba udasanak|suba rathriyak|good morning|good evening)\b/i.test(lower) ||
@@ -3125,6 +3192,12 @@ export function generateFriendlyAssistantResponse(text: string, senderName?: str
     lower === "ow" ||
     lower === "hari"
   ) {
+    if (isMom) {
+      return `ආයුබෝවන් අම්මේ! කොහොමද? අද මොනවද කරන්න තියෙන්නේ? අම්මාගේ වැඩ වලට උදව් කරන්න මම හැමවෙලේම ලෑස්තියි! 😊❤️`;
+    }
+    if (isDad) {
+      return `ආයුබෝවන් තාත්තේ! කොහොමද? අද මොනවද තියෙන වැඩ? ලොරි පාස් එකක් හෝ වෙනත් උදව්වක් අවශ්‍යද? මම ලෑස්තියි! 🚚`;
+    }
     return `Machan! Kohomada ithin? Ada monawada wada thiyenne? Pass ekak daanna da, reminder ekak daanna da, nathnam monawa hari mathak karala thiyanna da? Mama innawa help ekata! 🚀`;
   }
 
@@ -3132,21 +3205,36 @@ export function generateFriendlyAssistantResponse(text: string, senderName?: str
   if (
     /practice|palliye|church|pansal|clz|class|lecture|office|gedara|kade|match|trip|meeting|yanna|yanawa|thiyenawa|thiyenwa|thiyenne|inawa|inne|bn|bng/i.test(lower)
   ) {
+    if (isMom) {
+      return `අම්මේ, මට තේරුණා! මේ ගැන අම්මාට අමතක නොවෙන්න මම reminder එකක් දාලා තියන්නද? වෙලාව කිව්වොත් මම මතක් කරන්නම්. 😊`;
+    }
+    if (isDad) {
+      return `තාත්තේ, මට තේරුණා! මේ ගැන අමතක නොවෙන්න reminder එකක් දාලා තියන්නද? වෙලාව කිව්වොත් මම මතක් කරන්නම්.`;
+    }
     return `Elakiri machan! Eka amathaka novi inna mama reminder ekak daala thiyannada? වෙලාව කියන්න මම reminder එකක් දාන්නම්. 😊`;
   }
 
   // 4. Memory / Note intent
   if (/remember|note|mathaka|save|liyapanko|liypn/i.test(lower)) {
+    if (isMom) {
+      return `හරි අම්මේ! මම ඒක සටහන් කරගන්නම්. ලැයිස්තුවකට දාන්නද, නැත්නම් මතක් කිරීමක් (reminder) දාන්නද? මට විස්තර කියන්න අම්මේ. 👍`;
+    }
     return `Hari machan! Mama eka note karaganna puluwan. Eka list ekata danna da, nathnam reminder ekak danna da? Mata wisthara kiyanna. 👍`;
   }
 
   // 5. Sinhala script response
   const isSinhala = /[\u0D80-\u0DFF]/.test(clean);
   if (isSinhala) {
+    if (isMom) {
+      return `අම්මේ, මට පැහැදිලිව තේරුණා. මේ ගැන මම අම්මාට reminder එකක් දාලා තියන්නද, නැත්නම් වෙනත් විදියකට සටහන් කරගන්නද? මොකක්ද මම කරලා දෙන්න ඕනෙ කියලා කියන්න. 😊`;
+    }
     return `එළකිරි මචං! මට තේරුණා. මේ ගැන මම reminder එකක් දාලා තියන්නද, නැත්නම් note එකක් විදියට save කරන්නද? මොකක්ද මම කරන්න ඕනෙ කියලා කියන්න. 😊`;
   }
 
   // 6. Natural Singlish default
+  if (isMom) {
+    return `Amme, oya kiyapu eka mata tharuna. Me sambandawa mama Ammata reminder ekak daala thiyannada, nathnam wena monawahari karala dennada? Kiyanna Amme. 😊`;
+  }
   return `Elakiri machan! Oya kiyapu eka mata tharuna. Me sambandawa mama reminder ekak daala thiyanna da, nathnam note ekak save karannada? Mokakda mama karanna one kiyala kiyanna. 👍`;
 }
 

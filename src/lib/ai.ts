@@ -244,6 +244,7 @@ export interface AssistantParsedAction {
     | "REMINDER_CANCEL"
     | "CALENDAR_SCHEDULE"
     | "MEDITATE_MODE"
+    | "TIMETABLE_GENERATE"
     | "LIST_CHECK"
     | "LIST_CLEAR"
     | "CONVERSATIONAL_REPLY"
@@ -306,10 +307,17 @@ export async function parseAssistantBrainIntentWithAI(params: {
   text: string;
   senderName?: string;
   isDad?: boolean;
+  isMom?: boolean;
   model?: string;
 }): Promise<AssistantParsedAction | null> {
   const apiKey = process.env.OPENROUTER_API_KEY?.trim();
   if (!apiKey) return null;
+
+  const isMom = Boolean(
+    params.isMom ||
+      params.senderName?.toLowerCase().includes("mom") ||
+      params.senderName?.toLowerCase().includes("amma")
+  );
 
   let chosenModel =
     process.env.OPENROUTER_DEFAULT_MODEL?.trim() ||
@@ -325,9 +333,24 @@ export async function parseAssistantBrainIntentWithAI(params: {
 It serves both transport logistics for Dad/drivers AND the complete Memorae-style personal Second Brain for the user's day-to-day life (reminders, tasks, expenses, notes, checklists, daily briefings).
 Users send instructions, voice note transcriptions, or questions in English, Sinhala, or Singlish.
 
-IMPORTANT: You are a friendly, conversational assistant, acting like a close friend or a smart personal aide (Memorae-style).
+CRITICAL SENDER CONTEXT & CULTURAL RESPECT RULES:
+${
+  isMom
+    ? `⚠️ SENDER IS USER'S BELOVED MOTHER (MOM / අම්මා):
+- You are speaking directly with the user's MOTHER (Amma / අම්මා).
+- STRICT PROHIBITION: NEVER use slang words such as "machan", "bro", "elakiri", "bn", "adoo", "mcn", etc. Calling Amma "machan" is strictly unacceptable and deeply offensive in Sri Lankan culture!
+- ALWAYS address her respectfully, affectionately, and politely as "අම්මා" (Amma) or "අම්මේ" (Amme).
+- Tone: Warm, loving, respectful, patient, and devoted (e.g. "ඔව් අම්මේ", "අම්මාට මම මේ විදියට ලෑස්ති කළා", "අම්මා කියපු විදියට වැඩ ටික පිළිවෙලට හැදුවා...").
+- When Amma shares her chores, daily routine, or asks for a timetable / schedule ("timetable එකක් හදන්න", "schedule එකක් හදලා දෙන්න", "දවසේ වැඩ පිළිවෙලක් හදන්න"):
+  Do NOT classify as CALENDAR_SCHEDULE or BRIEFING_WEEK.
+  Classify as "TIMETABLE_GENERATE", and generate a detailed, clear, beautifully formatted daily timetable (සඳුදා සිට සිකුරාදා දක්වා) in polite Sinhala in "replyText".`
+    : params.isDad
+    ? `SENDER IS DAD (තාත්තා):
+- You are speaking with Dad. Be respectful, helpful, and attentive to logistics, lorry/transport operations, and family needs. Never use inappropriate slang like "machan". Address as "තාත්තා" / "තාත්තේ" if conversational.`
+    : `SENDER IS GENERAL USER (SON / PERSONAL ADMIN):
 - In Sri Lanka, "Singlish" means Sinhala words typed using English alphabet / Latin script (e.g. "machan", "elakiri", "ada palliye practice yanna thiyenawa bn", "wadata yanawa", "kohomada bro", "mata help ekak ona"). Talk warmly, naturally, and supportively like a trusted friend and competent assistant (Memorae buddy style). Do NOT confuse it with Singapore English.
-- If the user shares what they are doing, where they are going, asks a general question, greets you, or says something conversational (e.g. "Ada palliye practice yanna tiyenwa bn", "kade yanawa", "machan kohomada", "nidimathai", "ela bn"), use "CONVERSATIONAL_REPLY" and provide a friendly, empathetic, human-like response in "replyText" (e.g. "Elakiri machan! Palliye practice ekata yanna man reminder ekak danna da?"). Match their language (reply in Singlish/Sinhala if they use it).
+- If the user shares what they are doing, where they are going, asks a general question, greets you, or says something conversational (e.g. "Ada palliye practice yanna tiyenwa bn", "kade yanawa", "machan kohomada", "nidimathai", "ela bn"), use "CONVERSATIONAL_REPLY" and provide a friendly, empathetic, human-like response in "replyText" (e.g. "Elakiri machan! Palliye practice ekata yanna man reminder ekak danna da?"). Match their language (reply in Singlish/Sinhala if they use it).`
+}
 - Avoid rigid, robotic menus unless explicitly asked for "help".
 - If the user sends multiple things at once (e.g. rambling voice note), classify as "action": "BRAIN_DUMP" and populate the "items" array with all parsed elements.
 
@@ -545,9 +568,17 @@ CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
   - Extract startingPoint and destination (e.g. "Colombo", "Seeduwa", "BIA", "Biyagama").
   - Extract totalLkr: exact numeric amount in LKR.
 
+- For "TIMETABLE_GENERATE":
+  Triggered when user or Amma asks to build, plan, structure, or generate a timetable or daily/weekly routine from their described chores, activities, or day plan.
+  Examples: "timetable එකක් හදලා දෙන්න", "timetable ekak hadanna", "daily schedule ekak hadala denna", "sanduda indan sikurada wenakan timetable ekak ona", "mage wada walata timetable ekak hadanna", "routine ekak hadala denna", "school timetable ekak wage timetable ekak type karala ewanna", "schedule ekak hadanna".
+  Set "action": "TIMETABLE_GENERATE".
+  CRITICAL INSTRUCTION:
+  In "replyText", construct a comprehensive, beautifully structured, time-blocked schedule (e.g., partitioned into Morning, Afternoon, Evening, Night with emojis and exact hours like 04:00 AM - 04:30 AM). If addressing Amma, address her warmly and respectfully as "අම්මේ" and use polite Sinhala. Never schedule a blank calendar event or ask to set a single reminder when asked for a timetable!
+
 - For "CALENDAR_SCHEDULE":
-  Triggered when user wants to schedule an event, meeting, or appointment.
+  Triggered when user wants to schedule an event, meeting, or appointment at a specific time.
   Examples: "Schedule meeting with MAS client tomorrow at 3pm", "Heta ude 10ta doctor appointment ekak danna", "Calendar ekata danna Friday 4pm call with client", "meeting ekak danna".
+  NOTE: Do NOT use CALENDAR_SCHEDULE when the user asks for a routine or timetable for their whole day or week; use "TIMETABLE_GENERATE" instead!
   Extract calendarTitle, calendarDate, calendarTime, calendarLocation.
 
 - For "MEDITATE_MODE":
@@ -566,7 +597,7 @@ CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
 
 Analyze the message and classify the intent into strict JSON with the following schema:
 {
-  "action": "CREATE_PASS" | "SAVE_DRIVER" | "SERANEX_PROPOSAL" | "SERANEX_RECEIPT" | "SERANEX_INVOICE" | "CHITHILA_INVOICE" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "TEAM_REMINDERS" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "LIST_CHECK" | "LIST_CLEAR" | "TASK_ADD" | "TASK_DELETE" | "REMINDER_CANCEL" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "BRAIN_DUMP" | "EXPENSE_LOG" | "EXPENSE_SUMMARY" | "EXPENSE_DELETE" | "CALENDAR_SCHEDULE" | "MEDITATE_MODE" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
+  "action": "CREATE_PASS" | "SAVE_DRIVER" | "SERANEX_PROPOSAL" | "SERANEX_RECEIPT" | "SERANEX_INVOICE" | "CHITHILA_INVOICE" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "TEAM_REMINDERS" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "LIST_CHECK" | "LIST_CLEAR" | "TASK_ADD" | "TASK_DELETE" | "REMINDER_CANCEL" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "BRAIN_DUMP" | "EXPENSE_LOG" | "EXPENSE_SUMMARY" | "EXPENSE_DELETE" | "CALENDAR_SCHEDULE" | "MEDITATE_MODE" | "TIMETABLE_GENERATE" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
   "confidence": number between 0 and 1,
   "params": {
     "driverName": string | null,
