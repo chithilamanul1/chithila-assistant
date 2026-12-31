@@ -630,8 +630,8 @@ export async function generateSeranexProposalPdf(data: SeranexProposalData): Pro
   page2.drawText("Branch:", { x: 52, y: p2Y - 65, size: 8.8, font: fontRegular, color: textColor });
   page2.drawText("Seeduwa Branch", { x: 135, y: p2Y - 65, size: 8.8, font: fontRegular, color: textColor });
 
-  // Signatures Section
-  const sigY = p2Y - 110;
+  // Signatures Section - adjusted position and signature size to never overlap the Bank Transfer Card
+  const sigY = p2Y - 118;
 
   // Left: Seranex Authorized Signature
   page2.drawLine({
@@ -641,17 +641,17 @@ export async function generateSeranexProposalPdf(data: SeranexProposalData): Pro
     color: darkBlack,
   });
 
-  // Embed Purple Signature
+  // Embed Purple Signature (scaled down cleanly so it sits neatly above the line without touching bank info box)
   const sigPath = path.resolve(process.cwd(), "assets", "chithila_signature_seranex.png");
   if (fs.existsSync(sigPath)) {
     try {
       const sigBytes = fs.readFileSync(sigPath);
       const sigImg = await doc.embedPng(sigBytes);
       page2.drawImage(sigImg, {
-        x: 40,
-        y: sigY + 5,
-        width: 120,
-        height: 55,
+        x: 45,
+        y: sigY + 2,
+        width: 78,
+        height: 32,
       });
     } catch {
       // Fallback

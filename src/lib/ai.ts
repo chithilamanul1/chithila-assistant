@@ -290,6 +290,7 @@ export interface AssistantParsedAction {
     expensePeriod?: "TODAY" | "THIS_MONTH" | "LAST_MONTH" | null;
     expenseTitle?: string | null;
     replyText?: string | null;
+    needsQuestions?: boolean | null;
     teamReminders?: TeamReminderParam[] | null;
   };
   items?: BrainDumpItem[];
@@ -501,6 +502,8 @@ CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
   - Extract projectTitle: title or service description (e.g. "AI Chatbot Platform", "Tourism Web Portal").
   - Extract totalLkr: exact numeric amount in LKR (e.g. 150000, 120000, 200000).
   - Extract itemsList if individual pricing items are mentioned.
+  - INTERVIEW & CLARIFICATION RULE:
+    If the user asks to make, start, or create a proposal (e.g. "CellX eke project proposal ekak hadanna", "create a proposal", "proposal ekak oni", "make proposal", "proposal ekak danna") without providing sufficient project scope, target client, or key features, set "needsQuestions": true so the assistant can interview the user and ask structured clarifying questions.
 
 - For "SERANEX_RECEIPT":
   Triggered when user asks for a payment receipt for Seranex / CellX ("CellX", "cellx", "ceylex", "cellex", "selanex", "seranex", "serenex", "sereneX", "srx") or any software/digital client payment.

@@ -47,7 +47,11 @@ import {
   generateSeranexInvoicePdf,
   generateSeranexReceiptPdf,
   generateChithilaInvoicePdf as generateChithilaTransportInvoicePdf,
+  type BuildModule,
+  type ProjectStep,
+  type PriceItem,
 } from "../services/pdf";
+import { openRouterService } from "../services/openrouter";
 import { dispatchPoDocuments } from "./poDispatch";
 import {
   parseSecondBrainIntent,
@@ -995,12 +999,92 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
         if (projM) projectTitle = projM[1].trim();
       }
 
-      clientName = clientName || "Valued Client";
-      projectTitle = projectTitle || "Digital Solution Platform & AI Integration";
-      totalAmount = totalAmount || 75000;
-      const projectGoal = p.projectGoal || `Custom software & digital engineering solution tailored for ${clientName}.`;
+      // If the user simply asks to create a proposal without specific project details,
+      // proactively ask clarifying interview questions in easy-to-understand English!
+      const isGeneralInquiry =
+        p.needsQuestions === true ||
+        !clientName ||
+        clientName.toLowerCase() === "valued client" ||
+        ((!p.projectTitle || p.projectTitle.toLowerCase().includes("digital solution")) && !p.itemsList?.length && !totalAmount) ||
+        /^(?:cellx|seranex|srx|ceylex)?\s*(?:eke\s*)?(?:project\s*)?proposal\s*(?:ekak)?\s*(?:hadanna|danna|oni|ona|make|create|generate)?$/i.test(text.trim());
 
-      const priceBreakdown =
+      if (isGeneralInquiry) {
+        const questionnaire =
+          `🚀 *Seranex Project Proposal Discovery*\n` +
+          `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+          `I'd love to craft a comprehensive, professional project proposal for you in clear, easy-to-understand English! 📄✨\n\n` +
+          `To make sure the proposal is detailed, accurate, and tailored specifically to your client's project, could you please share:\n\n` +
+          `1️⃣ *Client / Business Name:* (e.g. Welcome Ceylon Tours, Apex Logistics)\n` +
+          `2️⃣ *Project Goal & Scope:* (What are we building? e.g. Tour booking portal, E-commerce store, Mobile app, AI customer agent)\n` +
+          `3️⃣ *Key Features & Modules Needed:* (e.g. Direct WhatsApp booking, Online card payments, Admin dashboard, Customer reviews)\n` +
+          `4️⃣ *Estimated Budget / Price Breakdown:* (e.g. Total LKR 120,000 or itemized: Design LKR 40k, Development LKR 60k, Hosting & Domain LKR 20k)\n` +
+          `5️⃣ *Target Delivery Timeline:* (e.g. 2 to 3 weeks, 1 month)\n\n` +
+          `💡 *Tip:* You can type short points or send a quick voice note with these details, and I will generate the complete, beautifully detailed 2-page Seranex Proposal PDF ready for client presentation!`;
+
+        await sendAssistantReply(questionnaire);
+        return { handled: true, replyText: questionnaire };
+      }
+
+      clientName = clientName || "Valued Client";
+      projectTitle = projectTitle || "Custom Web & Digital Solution Platform";
+      totalAmount = totalAmount || 85000;
+
+      // Base default modules written in clear, accessible, professional English
+      let projectGoal =
+        p.projectGoal ||
+        `Custom digital platform and software engineering solution engineered for ${clientName} to automate customer engagement, streamline operations, and drive business growth.`;
+
+      let whatWeWillBuild: BuildModule[] = [
+        {
+          code: "A",
+          title: "Custom Responsive Design & Modern UI/UX",
+          description: `A uniquely crafted, high-performance interface built specifically for ${clientName} that works seamlessly across smartphones, tablets, and desktop computers.`,
+          bullets: [
+            "Tailormade brand identity with modern visual layouts",
+            "100% responsive design optimized for mobile and desktop users",
+            "Intuitive navigation for effortless customer conversion",
+          ],
+        },
+        {
+          code: "B",
+          title: "Core Functionality & Business Automation Engine",
+          description: `Engineered core systems for ${projectTitle}, including real-time communication, automated workflows, and streamlined data processing.`,
+          bullets: [
+            "Direct customer inquiries via WhatsApp and email integrations",
+            "Automated order, inquiry, or booking tracking workflows",
+            "Secure administrative dashboard for effortless management",
+          ],
+        },
+        {
+          code: "C",
+          title: "Cloud Infrastructure, High Speed & SSL Security",
+          description: "Enterprise-grade cloud hosting configuration with continuous uptime, blazing-fast load speeds, and comprehensive SSL encryption.",
+          bullets: [
+            "Complimentary 256-bit SSL certificate padlock encryption",
+            "High-speed content delivery network (CDN) for fast global loading",
+            "Automated cloud backup protection against data loss",
+          ],
+        },
+        {
+          code: "D",
+          title: "Search Engine Optimization (SEO) & Live Handover",
+          description: "Essential search engine optimization and analytics setup to ensure maximum visibility on Google search and smooth team onboarding.",
+          bullets: [
+            "Google Search Console sitemap indexing & SEO metadata setup",
+            "Integrated performance analytics to monitor visitor activity",
+            "Comprehensive live staff training and complete source code handover",
+          ],
+        },
+      ];
+
+      let projectSteps: ProjectStep[] = [
+        { step: 1, text: "Requirement Analysis, Technical Architecture & Visual Blueprint" },
+        { step: 2, text: "Platform Development, Database Engineering & API Integrations" },
+        { step: 3, text: "Rigorous Quality Assurance, Speed Optimization & Staging Review" },
+        { step: 4, text: "Production Cloud Deployment, Domain Launch & Staff Handover" },
+      ];
+
+      let priceBreakdown: PriceItem[] =
         p.itemsList && p.itemsList.length > 0
           ? p.itemsList.map((item) => ({
               service: item.description,
@@ -1008,34 +1092,104 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
             }))
           : [
               {
-                service: projectTitle,
-                description: "Full end-to-end development, deployment & cloud setup",
-                amount_lkr: totalAmount,
+                service: `${projectTitle} - Core Engineering & Architecture`,
+                description: "Full end-to-end development, backend logic, and responsive UI",
+                amount_lkr: Math.round(totalAmount * 0.65),
+              },
+              {
+                service: "Cloud Setup, Integrations & Security",
+                description: "Cloud hosting configuration, SSL security, and API integrations",
+                amount_lkr: Math.round(totalAmount * 0.2),
+              },
+              {
+                service: "Testing, SEO Setup & Deployment Handover",
+                description: "Speed audits, search indexing, and final production rollout",
+                amount_lkr: totalAmount - Math.round(totalAmount * 0.65) - Math.round(totalAmount * 0.2),
               },
             ];
+
+      // Dynamic synthesis: Generate hyper-detailed, tailored content in easy-to-understand English
+      try {
+        const synthPrompt = `You are the Lead Solutions Architect at Seranex Digital Agency (seranex.org).
+Create an exceptionally detailed, clear, and easy-to-understand 2-page project proposal for:
+Client: ${clientName}
+Project: ${projectTitle}
+User Brief: ${text}
+Total Budget: LKR ${totalAmount}
+
+CRITICAL RULES:
+1. Write in crystal-clear, accessible, professional English that any client or business owner can easily understand (no confusing jargon).
+2. Provide a compelling 2-3 sentence project goal explaining what is built and the direct business benefits for ${clientName}.
+3. Provide EXACTLY 4 comprehensive, project-specific build modules (A, B, C, D):
+   - Module A: Custom Mobile-Friendly UI/UX Design & Branding
+   - Module B: Core System Engineering & Feature Modules (tailored specifically to ${projectTitle})
+   - Module C: Cloud Hosting, Data Security & Integrations
+   - Module D: SEO, Analytics & Live Handover
+   Each module MUST have:
+   - "code": "A" | "B" | "C" | "D"
+   - "title": string
+   - "description": 1-2 clear sentences in simple English explaining what this module delivers
+   - "bullets": array of 2-3 specific bullet points describing key features or deliverables
+4. Provide EXACTLY 4 actionable project steps:
+   - Step 1: Discovery & Architecture Blueprint
+   - Step 2: Core Platform Development
+   - Step 3: Quality Testing & Staging Review
+   - Step 4: Final Launch & Handover
+5. Provide 2-4 itemized pricing breakdown items summing to exactly ${totalAmount} LKR.
+
+Return ONLY valid JSON matching this schema:
+{
+  "projectGoal": "string",
+  "whatWeWillBuild": [
+    { "code": "A", "title": "...", "description": "...", "bullets": ["...", "..."] },
+    { "code": "B", "title": "...", "description": "...", "bullets": ["...", "..."] },
+    { "code": "C", "title": "...", "description": "...", "bullets": ["...", "..."] },
+    { "code": "D", "title": "...", "description": "...", "bullets": ["...", "..."] }
+  ],
+  "projectSteps": [
+    { "step": 1, "text": "..." },
+    { "step": 2, "text": "..." },
+    { "step": 3, "text": "..." },
+    { "step": 4, "text": "..." }
+  ],
+  "priceBreakdown": [
+    { "service": "string", "amount_lkr": 0 }
+  ]
+}`;
+
+        const aiCompletion = await openRouterService.createChatCompletion({
+          messages: [{ role: "user", content: synthPrompt }],
+          temperature: 0.2,
+          maxTokens: 1200,
+        });
+
+        const raw = aiCompletion.message.content || "";
+        const jsonMatch = raw.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const parsed = JSON.parse(jsonMatch[0]);
+          if (parsed.projectGoal && typeof parsed.projectGoal === "string") {
+            projectGoal = parsed.projectGoal;
+          }
+          if (Array.isArray(parsed.whatWeWillBuild) && parsed.whatWeWillBuild.length > 0) {
+            whatWeWillBuild = parsed.whatWeWillBuild;
+          }
+          if (Array.isArray(parsed.projectSteps) && parsed.projectSteps.length > 0) {
+            projectSteps = parsed.projectSteps;
+          }
+          if ((!p.itemsList || p.itemsList.length === 0) && Array.isArray(parsed.priceBreakdown) && parsed.priceBreakdown.length > 0) {
+            priceBreakdown = parsed.priceBreakdown;
+          }
+        }
+      } catch (synthErr) {
+        console.warn("[Seranex Proposal Synthesis] Using rich fallback details:", synthErr);
+      }
 
       const proposalResult = await generateSeranexProposalPdf({
         clientName,
         documentTitle: "PROJECT PROPOSAL",
         projectGoal,
-        whatWeWillBuild: [
-          {
-            code: "A",
-            title: projectTitle,
-            description: projectGoal,
-            bullets: [
-              "Production-grade modern web/mobile platform",
-              "Automated workflows & instant notifications",
-              "Secure cloud hosting & responsive UX",
-            ],
-          },
-        ],
-        projectSteps: [
-          { step: 1, text: "Requirement Discovery & Architecture Blueprint" },
-          { step: 2, text: "Platform Development & API Integrations" },
-          { step: 3, text: "Quality Testing, Staging & Client Review" },
-          { step: 4, text: "Final Production Deployment & Live Handover" },
-        ],
+        whatWeWillBuild,
+        projectSteps,
         priceBreakdown,
         totalLkr: totalAmount,
       });
