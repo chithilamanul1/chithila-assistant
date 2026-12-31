@@ -1,15 +1,36 @@
-import { addListItem, createMemory, createReminder, createUserTask, getUserOrCreateList, getUserOrCreateTaskBoard } from "./db";
-import { parseRelativeDate } from "./whatsappAssistant";
+import {
+  addListItem,
+  createFamilyExpense,
+  createMemory,
+  createReminder,
+  createUserTask,
+  getUserOrCreateList,
+  getUserOrCreateTaskBoard,
+} from "./db";
+import { parseRelativeDate, detectFamilyMemberAndCategory, formatFamilyMemberLabel } from "./whatsappAssistant";
 import { parseReminderTimeAndDate } from "./secondBrain";
 
 export interface VisionAnalysisResult {
-  category: "NOTICE_OR_MEETING" | "BILL_OR_RECEIPT" | "DRIVER_OR_VEHICLE_DOC" | "LIST_OR_NOTE" | "GENERAL_PHOTO";
+  category:
+    | "NOTICE_OR_MEETING"
+    | "BILL_OR_RECEIPT"
+    | "WIFI_OR_DEVICE_LABEL"
+    | "BUSINESS_CARD"
+    | "DRIVER_OR_VEHICLE_DOC"
+    | "LIST_OR_NOTE"
+    | "GENERAL_PHOTO";
   title?: string;
   summary?: string;
   dateStr?: string;
   timeStr?: string;
   amount?: number;
   vendor?: string;
+  wifiSsid?: string;
+  wifiPassword?: string;
+  contactName?: string;
+  contactPhone?: string;
+  contactEmail?: string;
+  contactCompany?: string;
   driverName?: string;
   driverNic?: string;
   vehicleNumber?: string;
@@ -47,19 +68,27 @@ Analyze the provided image and any user caption carefully.
 Classify the image into one of these categories:
 1. "NOTICE_OR_MEETING": A committee meeting notice, event flyer, calendar notice, invitation, announcement, or schedule with dates/times.
 2. "BILL_OR_RECEIPT": A bill (electricity, water, telecom, internet), purchase receipt, fuel slip, invoice, or payment document with prices/amounts.
-3. "DRIVER_OR_VEHICLE_DOC": A Sri Lankan National Identity Card (NIC), driving license, passport, vehicle registration (CR), or gate pass document.
-4. "LIST_OR_NOTE": A photo of a whiteboard, handwritten notes, to-do list, shopping list, or sticky note.
-5. "GENERAL_PHOTO": Any other photo (vehicle, cargo, location, selfie, person, object).
+3. "WIFI_OR_DEVICE_LABEL": A photo of a Wi-Fi router sticker, device label, modem tag with SSID/Network Name and Wi-Fi Password.
+4. "BUSINESS_CARD": A personal or corporate business card with contact name, phone, email, and company.
+5. "DRIVER_OR_VEHICLE_DOC": A Sri Lankan National Identity Card (NIC), driving license, passport, vehicle registration (CR), or gate pass document.
+6. "LIST_OR_NOTE": A photo of a whiteboard, handwritten notes, to-do list, shopping list, or sticky note.
+7. "GENERAL_PHOTO": Any other photo (vehicle, cargo, location, selfie, person, object).
 
 Return strict JSON with this schema:
 {
-  "category": "NOTICE_OR_MEETING" | "BILL_OR_RECEIPT" | "DRIVER_OR_VEHICLE_DOC" | "LIST_OR_NOTE" | "GENERAL_PHOTO",
+  "category": "NOTICE_OR_MEETING" | "BILL_OR_RECEIPT" | "WIFI_OR_DEVICE_LABEL" | "BUSINESS_CARD" | "DRIVER_OR_VEHICLE_DOC" | "LIST_OR_NOTE" | "GENERAL_PHOTO",
   "title": string or null,
   "summary": string or null,
   "dateStr": string or null (e.g. "Monday", "2026-12-31", or relative day),
   "timeStr": string or null (e.g. "09:00", "14:30"),
   "amount": number or null (numeric total amount in LKR or foreign currency),
   "vendor": string or null (vendor or issuer name),
+  "wifiSsid": string or null (Wi-Fi network name),
+  "wifiPassword": string or null (Wi-Fi password or network key),
+  "contactName": string or null,
+  "contactPhone": string or null,
+  "contactEmail": string or null,
+  "contactCompany": string or null,
   "driverName": string or null,
   "driverNic": string or null,
   "vehicleNumber": string or null,
@@ -234,7 +263,8 @@ export async function processInboundWhatsAppPhoto(params: {
 
   // 2. BILL OR RECEIPT (Memorae: Forwarded bill / Photo of receipt -> Expense / To-Pay Task)
   if (analysis.category === "BILL_OR_RECEIPT") {
-    const amountStr = analysis.amount ? `LKR ${Number(analysis.amount).toLocaleString("en-US")}` : "";
+    const rawAmt = Number(analysis.amount) || 0;
+    const amountStr = rawAmt > 0 ? `LKR ${rawAmt.toLocaleString("en-US")}` : "";
     const vendor = analysis.vendor || "Bill / Receipt";
     const billTitle = `Pay ${vendor} ${amountStr}`.trim();
 
@@ -248,6 +278,20 @@ export async function processInboundWhatsAppPhoto(params: {
       priority: "HIGH",
     });
 
+    // Save to Home & Family Financial Manager!
+    let memberLabel = "Me";
+    if (rawAmt > 0) {
+      const { member, category } = detectFamilyMemberAndCategory(`${vendor} ${analysis.summary || ""}`);
+      memberLabel = formatFamilyMemberLabel(member);
+      await createFamilyExpense({
+        ownerId: userIdOrPhone,
+        member,
+        amount: rawAmt,
+        category,
+        description: `${vendor} (Bill/Receipt Photo)`,
+      }).catch((err) => console.warn("[Vision createFamilyExpense Error]", err));
+    }
+
     // Save as memory expense
     await createMemory({
       owner_id: userIdOrPhone,
@@ -257,13 +301,61 @@ export async function processInboundWhatsAppPhoto(params: {
     });
 
     return (
-      `🧾 *Bill / Receipt Stored & Task Created!* (Memorae Vision 🧠)\n` +
+      `🧾 *Bill / Receipt Logged to Family Finances!* (Memorae Vision 🧠)\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `🏢 *Vendor:* ${vendor}\n` +
-      (amountStr ? `💰 *Amount:* ${amountStr}\n` : "") +
+      (amountStr ? `💰 *Amount:* ${amountStr} (${memberLabel})\n` : "") +
       (analysis.dateStr ? `📅 *Due / Date:* ${analysis.dateStr}\n` : "") +
       `━━━━━━━━━━━━━━━━━━━━\n` +
-      `Done. Added to your *To-Pay Tasks* and expense log. Reply _"today"_ to view tasks.`
+      `Done. Logged in your *Family Financial Manager* & added to today's To-Pay tasks!`
+    );
+  }
+
+  // 2.5 WIFI OR DEVICE LABEL (Memorae: Turn router label into Wi-Fi password)
+  if (analysis.category === "WIFI_OR_DEVICE_LABEL") {
+    const ssid = analysis.wifiSsid || analysis.title || "Home Wi-Fi";
+    const pass = analysis.wifiPassword || "Not detected";
+
+    await createMemory({
+      owner_id: userIdOrPhone,
+      source_type: "IMAGE",
+      content_text: `Wi-Fi Network SSID: ${ssid}, Password: ${pass}`,
+      is_archived: false,
+    });
+
+    return (
+      `📶 *Wi-Fi Router Password Stored!* (Memorae Vision 🧠)\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `📡 *Network (SSID):* ${ssid}\n` +
+      `🔑 *Password:* \`${pass}\`\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `Saved to your photographic memory! Ask me _"Wi-Fi password eka mokakda"_ anytime to retrieve it.`
+    );
+  }
+
+  // 2.6 BUSINESS CARD (Memorae: Turn business card into saved contact)
+  if (analysis.category === "BUSINESS_CARD") {
+    const contact = analysis.contactName || analysis.title || "New Contact";
+    const phone = analysis.contactPhone || "";
+    const email = analysis.contactEmail || "";
+    const company = analysis.contactCompany || analysis.vendor || "";
+
+    await createMemory({
+      owner_id: userIdOrPhone,
+      source_type: "IMAGE",
+      content_text: `Contact: ${contact}, Phone: ${phone}, Email: ${email}, Company: ${company}`,
+      is_archived: false,
+    });
+
+    return (
+      `👤 *Business Card Saved to Contacts!* (Memorae Vision 🧠)\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `• *Name:* ${contact}\n` +
+      (company ? `• *Company:* ${company}\n` : "") +
+      (phone ? `• *Phone:* ${phone}\n` : "") +
+      (email ? `• *Email:* ${email}\n` : "") +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `Saved to your Second Brain! Reply _"Recall ${contact}"_ anytime to find their details.`
     );
   }
 

@@ -677,3 +677,47 @@ export interface FamilyExpenseMonthlySummary {
   recentExpenses: FamilyExpenseRecord[];
 }
 
+// --- Habit Tracker & Daily Routines (Memorae-Style) ---
+export interface UserHabitRecord {
+  id: string;
+  owner_id: string;
+  title: string;
+  frequency: "DAILY" | "WEEKLY";
+  streak_count: number;
+  last_completed_date?: string | null; // YYYY-MM-DD
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HabitLogRecord {
+  id: string;
+  habit_id: string;
+  owner_id: string;
+  completed_date: string; // YYYY-MM-DD
+  notes?: string | null;
+  created_at: string;
+}
+
+// --- Autopilot Rules Engine (Memorae-Style Automations) ---
+export type AutopilotTriggerType =
+  | "INVOICE_UNPAID_THRESHOLD"
+  | "EXPENSE_BUDGET_EXCEEDED"
+  | "DAILY_BRIEFING_MORNING"
+  | "WEEKLY_BRIEFING_MONDAY"
+  | "TASK_ALL_DONE"
+  | "CUSTOM_IFTTT";
+
+export interface AutopilotRuleRecord {
+  id: string;
+  owner_id: string;
+  rule_name: string;
+  trigger_type: AutopilotTriggerType;
+  condition_json?: Record<string, any> | null;
+  action_description: string;
+  is_enabled: boolean;
+  last_triggered_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+

@@ -11,11 +11,17 @@ import {
   listUsers,
   searchMemories,
   updateReminderStatus,
+  getFamilyExpenseDailySummary,
   getFamilyExpenseMonthlySummary,
   createFamilyExpense,
   toggleListItem,
   clearCompletedListItems,
   listAirforceDriverProfiles,
+  listUserHabits,
+  createUserHabit,
+  logHabitCompletion,
+  getUserHabitSummary,
+  listAutopilotRules,
 } from "./db";
 import { sendCriticalSms } from "./smsGateway";
 import { sendEvolutionWhatsApp } from "./evolution";
@@ -34,6 +40,10 @@ export interface IntentParseResult {
     | "LIST_CLEAR"
     | "TASK_ADD"
     | "TASK_VIEW_TODAY"
+    | "BRIEFING_WEEK"
+    | "HABIT_LOG"
+    | "HABIT_VIEW"
+    | "AUTOPILOT_VIEW"
     | "CALENDAR_SCHEDULE"
     | "MEDITATE_MODE"
     | "UNKNOWN";
@@ -328,6 +338,49 @@ export function parseSecondBrainIntent(text: string): IntentParseResult {
         displayTime: displayString,
       },
     };
+  }
+
+  // 4.9 Weekly Briefing (Memorae Monday Focus & Week Plan)
+  if (
+    lower === "weekly" ||
+    lower === "weekly briefing" ||
+    lower === "this week" ||
+    lower === "week plan" ||
+    lower.includes("sathiye briefing") ||
+    lower.includes("me sathiye") ||
+    lower.includes("sathiye wada")
+  ) {
+    return { intent: "BRIEFING_WEEK" };
+  }
+
+  // 4.10 Habit Routines: "habits", "did workout", "completed habit gym", "habit status"
+  if (
+    lower.startsWith("did ") ||
+    lower.startsWith("completed habit") ||
+    lower.startsWith("habit done") ||
+    lower.includes("workout done") ||
+    lower.includes("gym giya") ||
+    lower.includes("beheth biwwa") ||
+    lower.includes("water 2l") ||
+    lower.includes("habit log")
+  ) {
+    const habitName = clean
+      .replace(/^(?:did|completed\s+habit|habit\s+done|habit\s+log)\s*/i, "")
+      .replace(/(?:\s+done|\s+giya|\s+biwwa)$/i, "")
+      .trim();
+    return {
+      intent: "HABIT_LOG",
+      data: { habitName: habitName || "Daily Habit" },
+    };
+  }
+
+  if (lower === "habits" || lower === "habit" || lower === "my habits" || lower === "routines" || lower.includes("habit list")) {
+    return { intent: "HABIT_VIEW" };
+  }
+
+  // 4.11 Autopilot Rules
+  if (lower === "autopilot" || lower === "rules" || lower === "automations" || lower.includes("autopilot rules") || lower.includes("smart rules")) {
+    return { intent: "AUTOPILOT_VIEW" };
   }
 
   // 5. Kanban Tasks: ONLY for explicit imperative additions (e.g. "add task: inspect lorry 8993 brakes", "task: renew permit")
@@ -699,14 +752,31 @@ export async function executeSecondBrainCommand(params: {
       reply += `📅 *This Week:* ${weekTasks.map((t) => t.title).join(", ")}\n\n`;
     }
 
-    // E. Home & Family Financial Snapshot
+    // E. Daily Habits Status (Memorae Habit Tracker)
     try {
+      const habitSummary = await getUserHabitSummary(userIdOrPhone);
+      if (habitSummary.totalHabits > 0) {
+        reply +=
+          `🔥 *Habits Today (${habitSummary.completedTodayCount}/${habitSummary.totalHabits}):*\n` +
+          habitSummary.habits.map((h) => `• [${h.doneToday ? "x" : " "}] ${h.title} (Streak: ${h.streak}d)`).join("\n") +
+          "\n\n";
+      }
+    } catch {}
+
+    // F. Home & Family Financial Snapshot (Daily & Monthly)
+    try {
+      const dailyExp = await getFamilyExpenseDailySummary();
       const expSummary = await getFamilyExpenseMonthlySummary();
+      reply += `💰 *Family Finance Snapshot:*\n`;
+      if (dailyExp.total > 0) {
+        reply += `• Today's Spend: RS ${dailyExp.total.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n`;
+      }
       if (expSummary.totalAmount > 0) {
         reply +=
-          `💰 *Family Finance (${expSummary.monthName}):*\n` +
-          `• Total spent: RS ${expSummary.totalAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
-          `• 👩 Amma: RS ${expSummary.byMember.MOM.toLocaleString("en-US")} | 🏡 Home: RS ${expSummary.byMember.HOME.toLocaleString("en-US")} | 🧑 Me: RS ${expSummary.byMember.ME.toLocaleString("en-US")}\n\n`;
+          `• Month to Date: RS ${expSummary.totalAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+          `  (👩 Amma: RS ${expSummary.byMember.MOM.toLocaleString("en-US")} | 🏡 Home: RS ${expSummary.byMember.HOME.toLocaleString("en-US")} | 🧑 Me: RS ${expSummary.byMember.ME.toLocaleString("en-US")})\n\n`;
+      } else {
+        reply += `• No expenses logged yet this month.\n\n`;
       }
     } catch {}
 
@@ -720,7 +790,128 @@ export async function executeSecondBrainCommand(params: {
       `• Send a voice note anytime to dump your thoughts\n` +
       `• _"Remind me [time] to [task]"_\n` +
       `• _"Add [item] to my list"_\n` +
+      `• _"Did [habit]"_ to log habits | _"Weekly"_ for week plan\n` +
       `• _"Remember [fact]"_ or _"Recall [keyword]"_`;
+
+    return reply;
+  }
+
+  // 8. WEEKLY BRIEFING (Memorae Feature: Monday Briefing & High-Impact Strategy)
+  if (intent.intent === "BRIEFING_WEEK") {
+    const [tasks, reminders, habits, expSummary] = await Promise.all([
+      listUserTasks(userIdOrPhone),
+      listUserReminders(userIdOrPhone),
+      getUserHabitSummary(userIdOrPhone),
+      getFamilyExpenseMonthlySummary().catch(() => null),
+    ]);
+
+    const weekTasks = tasks.filter((t) => t.column_status === "THIS_WEEK" || t.column_status === "TODAY");
+    const upcomingReminders = reminders.filter((r) => r.status === "PENDING" || r.status === "NOTIFIED").slice(0, 5);
+
+    let reply =
+      `🗓️ *Weekly Briefing & Second Brain Strategic Plan*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `🚀 *Key Priorities for This Week:*\n`;
+
+    if (weekTasks.length > 0) {
+      reply += weekTasks.map((t) => `• [ ] ${t.title} (${t.priority})`).join("\n") + "\n\n";
+    } else {
+      reply += `• Set 2-3 major goals for this week to stay on top of your game!\n\n`;
+    }
+
+    if (upcomingReminders.length > 0) {
+      reply +=
+        `⏰ *Scheduled Deadlines:*\n` +
+        upcomingReminders.map((r) => `• ${r.title} — ${r.remind_at.slice(0, 10)}`).join("\n") +
+        "\n\n";
+    }
+
+    if (habits.totalHabits > 0) {
+      reply +=
+        `🔥 *Habit Consistency Target:*\n` +
+        habits.habits.map((h) => `• ${h.title}: ${h.streak} day streak (Best: ${h.streak}d)`).join("\n") +
+        "\n\n";
+    }
+
+    if (expSummary && expSummary.totalAmount > 0) {
+      reply +=
+        `💳 *Month-to-Date Family Budget:*\n` +
+        `• Current Spend: RS ${expSummary.totalAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+        `• Allocation: 👩 Amma RS ${expSummary.byMember.MOM.toLocaleString("en-US")} | 🏡 Home RS ${expSummary.byMember.HOME.toLocaleString("en-US")} | 🧑 Me RS ${expSummary.byMember.ME.toLocaleString("en-US")}\n\n`;
+    }
+
+    reply +=
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `💪 Have an unstoppable, productive week! Send voice notes anytime to capture ideas on the go.`;
+
+    return reply;
+  }
+
+  // 9. HABIT LOGGING
+  if (intent.intent === "HABIT_LOG" && intent.data) {
+    const habitName = intent.data.habitName || "Daily Habit";
+    const logged = await logHabitCompletion({
+      ownerId: userIdOrPhone,
+      habitTitleOrId: habitName,
+    });
+
+    return (
+      `🔥 *Habit Logged Successfully!*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `• *Habit:* ${logged.habit.title}\n` +
+      `• *Current Streak:* ${logged.habit.streak_count || 0} days in a row! ⚡\n` +
+      `• *Status:* ${logged.alreadyDoneToday ? "Already recorded for today" : "Marked done for today ✅"}\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `Keep going, consistency creates greatness! Reply _"habits"_ to view all your routines.`
+    );
+  }
+
+  // 10. HABIT VIEW
+  if (intent.intent === "HABIT_VIEW") {
+    const summary = await getUserHabitSummary(userIdOrPhone);
+    if (summary.totalHabits === 0) {
+      return (
+        `🌱 *No Active Habits Set Up Yet!*\n\n` +
+        `Track your daily routines easily by messaging:\n` +
+        `• _"Did workout"_\n` +
+        `• _"Did 2L water"_\n` +
+        `• _"Beheth biwwa"_\n` +
+        `I will build your streaks and remind you daily! 🚀`
+      );
+    }
+
+    let reply =
+      `🔥 *Your Daily Habits & Routine Streaks*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `Progress Today: ${summary.completedTodayCount} of ${summary.totalHabits} completed\n\n`;
+
+    for (const h of summary.habits) {
+      const statusIcon = h.doneToday ? "✅ Done" : "⏳ Pending";
+      reply += `• *${h.title}*: ${statusIcon} (Streak: ${h.streak} days)\n`;
+    }
+
+    reply +=
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `Tip: Say _"Did [habit]"_ (e.g. _"Did workout"_) anytime to update your streak!`;
+
+    return reply;
+  }
+
+  // 11. AUTOPILOT RULES VIEW
+  if (intent.intent === "AUTOPILOT_VIEW") {
+    const rules = await listAutopilotRules(userIdOrPhone);
+    let reply =
+      `⚡ *Autopilot Rules Engine (Memorae Smart Automations)*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n`;
+
+    for (const r of rules) {
+      const status = r.is_enabled ? "🟢 Active" : "⚪ Inactive";
+      reply += `• *${r.rule_name}* (${status})\n  _${r.action_description}_\n`;
+    }
+
+    reply +=
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `Autopilot monitors your transport invoices, budget limits, daily and Monday briefings automatically 24/7!`;
 
     return reply;
   }
@@ -797,6 +988,12 @@ export async function processBrainDump(params: {
           is_archived: false,
         });
         results.push(`🧠 *Note:* ${fullContent}`);
+      } else if ((item as any).type === "HABIT") {
+        const logged = await logHabitCompletion({
+          ownerId: userIdOrPhone,
+          habitTitleOrId: item.title,
+        });
+        results.push(`🔥 *Habit:* ${logged.habit.title} (${logged.habit.streak_count || 0}d streak)`);
       }
     } catch (err) {
       console.warn("[Brain Dump Item Error]", err);

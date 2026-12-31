@@ -231,6 +231,10 @@ export interface AssistantParsedAction {
     | "LIST_VIEW"
     | "TASK_ADD"
     | "BRIEFING_TODAY"
+    | "BRIEFING_WEEK"
+    | "HABIT_LOG"
+    | "HABIT_VIEW"
+    | "AUTOPILOT_VIEW"
     | "UNPAID_SUMMARY"
     | "BRAIN_DUMP"
     | "EXPENSE_LOG"
@@ -250,6 +254,7 @@ export interface AssistantParsedAction {
     vehicleNumber?: string | null;
     defaultVehicle?: string | null;
     visitDate?: string | null;
+    habitName?: string | null;
     poNumber?: string | null;
     customer?: string | null;
     calendarTitle?: string | null;
@@ -330,6 +335,26 @@ SPECIAL LOGISTICS & SECOND BRAIN RULES:
   Triggered when the user asks what is scheduled today, what tasks or reminders they have, or asks for today's plan in English, Sinhala, or Singlish.
   Examples: "today", "ada monawada thiyenne", "අද මොනවද තියෙන්නේ", "ada monada thiyenne", "ada schedule eka", "අද මොකද තියෙන්නේ", "what do I have today", "briefing", "schedule".
   Set "action": "BRIEFING_TODAY".
+
+- For "BRIEFING_WEEK":
+  Triggered when the user asks for the week plan, weekly briefing, Monday strategy, or goals for this week.
+  Examples: "weekly", "weekly briefing", "this week", "me sathiye wada", "sathiye plan eka", "week briefing", "what do I have this week".
+  Set "action": "BRIEFING_WEEK".
+
+- For "HABIT_LOG":
+  Triggered when user checks off or logs a daily habit or routine (e.g. workout, water, medicine, reading).
+  Examples: "did workout", "workout done", "gym giya", "beheth biwwa", "water 2L done", "habit done reading", "did meditation".
+  Set "action": "HABIT_LOG" and extract params.habitName.
+
+- For "HABIT_VIEW":
+  Triggered when user asks to see their habits, routine streaks, or daily consistency.
+  Examples: "habits", "my habits", "routines", "habit list", "streaks".
+  Set "action": "HABIT_VIEW".
+
+- For "AUTOPILOT_VIEW":
+  Triggered when user asks to view autopilot rules, smart background automations, or IFTTT rules.
+  Examples: "autopilot", "rules", "automations", "autopilot rules".
+  Set "action": "AUTOPILOT_VIEW".
 
 - For "REMINDER":
   Triggered when the user asks to be reminded or remember a future task for themselves.

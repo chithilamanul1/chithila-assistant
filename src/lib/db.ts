@@ -44,6 +44,10 @@ import type {
   FamilyMember,
   FamilyExpenseRecord,
   FamilyExpenseMonthlySummary,
+  UserHabitRecord,
+  HabitLogRecord,
+  AutopilotRuleRecord,
+  AutopilotTriggerType,
 } from "./types";
 
 interface LocalStore {
@@ -70,6 +74,9 @@ interface LocalStore {
   user_tasks?: UserTaskRecord[];
   task_boards?: TaskBoardRecord[];
   family_expenses?: FamilyExpenseRecord[];
+  user_habits?: UserHabitRecord[];
+  habit_logs?: HabitLogRecord[];
+  autopilot_rules?: AutopilotRuleRecord[];
 }
 
 export const DEFAULT_CLIENT_PROFILES: ClientProfile[] = [
@@ -267,6 +274,12 @@ async function mutateLocalStore<T>(fn: (store: LocalStore) => T | Promise<T>): P
   writeQueue = task.catch(() => undefined);
   await task;
   return result;
+}
+
+async function writeLocalStore(store: LocalStore): Promise<void> {
+  const filePath = getDbFilePath();
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.writeFile(filePath, JSON.stringify(store, null, 2), "utf8");
 }
 
 export function normalizeSearchQuery(raw: string): string {
@@ -4944,4 +4957,251 @@ export async function getFamilyExpenseDailySummary(dateStr?: string): Promise<{
     byMember,
     items,
   };
+}
+
+// ============================================================================
+// MEMORAE HABIT TRACKER & DAILY ROUTINES
+// ============================================================================
+
+export async function listUserHabits(ownerId: string): Promise<UserHabitRecord[]> {
+  const store = await readLocalStore();
+  const habits = (store.user_habits || []).filter((h) => h.owner_id === ownerId && h.is_active !== false);
+  return habits;
+}
+
+export async function createUserHabit(params: {
+  ownerId: string;
+  title: string;
+  frequency?: "DAILY" | "WEEKLY";
+}): Promise<UserHabitRecord> {
+  const store = await readLocalStore();
+  store.user_habits = store.user_habits || [];
+
+  const existing = store.user_habits.find(
+    (h) => h.owner_id === params.ownerId && h.title.toLowerCase() === params.title.trim().toLowerCase()
+  );
+  if (existing) {
+    existing.is_active = true;
+    existing.updated_at = new Date().toISOString();
+    await writeLocalStore(store);
+    return existing;
+  }
+
+  const newHabit: UserHabitRecord = {
+    id: crypto.randomUUID(),
+    owner_id: params.ownerId,
+    title: params.title.trim(),
+    frequency: params.frequency || "DAILY",
+    streak_count: 0,
+    last_completed_date: null,
+    is_active: true,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+
+  store.user_habits.push(newHabit);
+  await writeLocalStore(store);
+  return newHabit;
+}
+
+export async function logHabitCompletion(params: {
+  ownerId: string;
+  habitTitleOrId: string;
+  notes?: string;
+  dateStr?: string;
+}): Promise<{ habit: UserHabitRecord; alreadyDoneToday: boolean }> {
+  const store = await readLocalStore();
+  store.user_habits = store.user_habits || [];
+  store.habit_logs = store.habit_logs || [];
+
+  const todayStr = params.dateStr || new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" }).format(new Date());
+
+  const search = params.habitTitleOrId.trim().toLowerCase();
+  let habit = store.user_habits.find(
+    (h) => h.owner_id === params.ownerId && (h.id === params.habitTitleOrId || h.title.toLowerCase().includes(search))
+  );
+
+  if (!habit) {
+    // Auto-create habit if not existing
+    habit = {
+      id: crypto.randomUUID(),
+      owner_id: params.ownerId,
+      title: params.habitTitleOrId.trim(),
+      frequency: "DAILY",
+      streak_count: 0,
+      last_completed_date: null,
+      is_active: true,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    store.user_habits.push(habit);
+  }
+
+  const existingLog = store.habit_logs.find(
+    (l) => l.owner_id === params.ownerId && l.habit_id === habit!.id && l.completed_date === todayStr
+  );
+
+  if (existingLog) {
+    return { habit, alreadyDoneToday: true };
+  }
+
+  store.habit_logs.push({
+    id: crypto.randomUUID(),
+    habit_id: habit.id,
+    owner_id: params.ownerId,
+    completed_date: todayStr,
+    notes: params.notes || null,
+    created_at: new Date().toISOString(),
+  });
+
+  // Calculate streak: check if completed yesterday
+  const yesterday = new Date(Date.now() - 86400000);
+  const yesterdayStr = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" }).format(yesterday);
+
+  if (habit.last_completed_date === yesterdayStr) {
+    habit.streak_count = (habit.streak_count || 0) + 1;
+  } else if (habit.last_completed_date !== todayStr) {
+    habit.streak_count = 1;
+  }
+
+  habit.last_completed_date = todayStr;
+  habit.updated_at = new Date().toISOString();
+
+  await writeLocalStore(store);
+  return { habit, alreadyDoneToday: false };
+}
+
+export async function getUserHabitSummary(ownerId: string): Promise<{
+  habits: Array<{
+    id: string;
+    title: string;
+    streak: number;
+    doneToday: boolean;
+  }>;
+  totalHabits: number;
+  completedTodayCount: number;
+}> {
+  const store = await readLocalStore();
+  const habits = (store.user_habits || []).filter((h) => h.owner_id === ownerId && h.is_active !== false);
+  const todayStr = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" }).format(new Date());
+
+  const logs = store.habit_logs || [];
+  const completedTodayHabitIds = new Set(
+    logs.filter((l) => l.owner_id === ownerId && l.completed_date === todayStr).map((l) => l.habit_id)
+  );
+
+  const habitSummary = habits.map((h) => ({
+    id: h.id,
+    title: h.title,
+    streak: h.streak_count || 0,
+    doneToday: completedTodayHabitIds.has(h.id) || h.last_completed_date === todayStr,
+  }));
+
+  const completedTodayCount = habitSummary.filter((h) => h.doneToday).length;
+
+  return {
+    habits: habitSummary,
+    totalHabits: habitSummary.length,
+    completedTodayCount,
+  };
+}
+
+// ============================================================================
+// MEMORAE AUTOPILOT RULES ENGINE (IF-THIS-THEN-THAT AUTOMATIONS)
+// ============================================================================
+
+export async function listAutopilotRules(ownerId: string): Promise<AutopilotRuleRecord[]> {
+  const store = await readLocalStore();
+  store.autopilot_rules = store.autopilot_rules || [];
+
+  // Provide default pre-configured smart rules if empty
+  if (store.autopilot_rules.filter((r) => r.owner_id === ownerId).length === 0) {
+    const defaultRules: AutopilotRuleRecord[] = [
+      {
+        id: crypto.randomUUID(),
+        owner_id: ownerId,
+        rule_name: "Unpaid Invoice Overdue Alert (14+ Days)",
+        trigger_type: "INVOICE_UNPAID_THRESHOLD",
+        condition_json: { daysThreshold: 14 },
+        action_description: "Alert me when any transport invoice is unpaid for over 14 days",
+        is_enabled: true,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+      {
+        id: crypto.randomUUID(),
+        owner_id: ownerId,
+        rule_name: "Family Budget Threshold Alert (LKR 100,000)",
+        trigger_type: "EXPENSE_BUDGET_EXCEEDED",
+        condition_json: { monthlyThreshold: 100000 },
+        action_description: "Notify me when total family expenses exceed LKR 100,000 this month",
+        is_enabled: true,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+      {
+        id: crypto.randomUUID(),
+        owner_id: ownerId,
+        rule_name: "Monday Morning Weekly Briefing",
+        trigger_type: "WEEKLY_BRIEFING_MONDAY",
+        condition_json: { dayOfWeek: 1, hour: 8 },
+        action_description: "Deliver complete weekly briefing every Monday morning at 8:00 AM",
+        is_enabled: true,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+    ];
+    store.autopilot_rules.push(...defaultRules);
+    await writeLocalStore(store);
+  }
+
+  return store.autopilot_rules.filter((r) => r.owner_id === ownerId);
+}
+
+export async function createAutopilotRule(params: {
+  ownerId: string;
+  ruleName: string;
+  triggerType: AutopilotTriggerType;
+  conditionJson?: Record<string, any>;
+  actionDescription: string;
+}): Promise<AutopilotRuleRecord> {
+  const store = await readLocalStore();
+  store.autopilot_rules = store.autopilot_rules || [];
+
+  const rule: AutopilotRuleRecord = {
+    id: crypto.randomUUID(),
+    owner_id: params.ownerId,
+    rule_name: params.ruleName.trim(),
+    trigger_type: params.triggerType,
+    condition_json: params.conditionJson || null,
+    action_description: params.actionDescription.trim(),
+    is_enabled: true,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+
+  store.autopilot_rules.push(rule);
+  await writeLocalStore(store);
+  return rule;
+}
+
+export async function toggleAutopilotRule(
+  ownerId: string,
+  ruleIdOrName: string,
+  enable?: boolean
+): Promise<{ rule: AutopilotRuleRecord | null; success: boolean }> {
+  const store = await readLocalStore();
+  store.autopilot_rules = store.autopilot_rules || [];
+
+  const rule = store.autopilot_rules.find(
+    (r) => r.owner_id === ownerId && (r.id === ruleIdOrName || r.rule_name.toLowerCase().includes(ruleIdOrName.toLowerCase()))
+  );
+
+  if (!rule) return { rule: null, success: false };
+
+  rule.is_enabled = enable !== undefined ? enable : !rule.is_enabled;
+  rule.updated_at = new Date().toISOString();
+  await writeLocalStore(store);
+
+  return { rule, success: true };
 }

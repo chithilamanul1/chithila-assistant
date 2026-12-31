@@ -800,12 +800,12 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     // B. Resolve Driver Candidate from Text
     let candidateDriverName = "";
     const forMatch = text.match(/(?:pass\s+for|pass\s+to|pass\s+ekak\s+hadanna|pass\s+hadanna|hadanna\s+pass|send\s+(?:a\s+)?pass\s+for|make\s+(?:a\s+)?pass\s+for)\s+([a-zA-Z\.\s]{2,25})(?:\s+from|\s+lorry|\s+vehicle|,|\.|\n|$)/i);
-    const taMatch = text.match(/([a-zA-Z\.\s]{2,20})\s+ta\s+pass/i);
+    const taMatch = text.match(/([a-zA-Z\.\s]{2,20})\s+(?:ta|ge)\s+.*?\bpass\b/i) || text.match(/([a-zA-Z\.\s]{2,20})\s+ta\s+pass/i);
     const driverLabelMatch = text.match(/(?:driver|nama|name)\s*[:=\-]?\s*([a-zA-Z\.\s]{2,25})(?:,|\n|\.|\bnic\b|\bvehicle\b|\bphone\b|\blorry\b|$)/i);
 
     if (forMatch && !forMatch[1].toLowerCase().includes("ekak") && !forMatch[1].toLowerCase().includes("pass")) {
       candidateDriverName = forMatch[1].trim();
-    } else if (taMatch) {
+    } else if (taMatch && !taMatch[1].toLowerCase().includes("ekak") && !taMatch[1].toLowerCase().includes("pass")) {
       candidateDriverName = taMatch[1].trim();
     } else if (driverLabelMatch) {
       candidateDriverName = driverLabelMatch[1].trim();
@@ -838,11 +838,30 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       text.match(/\b(07\d{8}|947\d{8}|\+947\d{8}|011\d{7})\b/);
     const textPhone = phoneMatch ? phoneMatch[1].replace(/[\s\-]/g, "") : "";
 
-    // Look up Driver in Driver Profiles Memory (check candidate name or whole query)
+    // AI entity extraction fallback if regex missed driver or NIC
     let finalDriverName = candidateDriverName;
     let finalNic = textNic;
     let finalDriverPhone = textPhone;
 
+    if (!finalDriverName || !finalNic) {
+      const aiParsed = await parseAssistantBrainIntentWithAI({ text, senderName: user?.full_name || "User", isDad });
+      if (aiParsed?.params) {
+        if (!finalDriverName && aiParsed.params.driverName) {
+          finalDriverName = aiParsed.params.driverName.trim();
+        }
+        if (!finalNic && aiParsed.params.driverNic) {
+          finalNic = aiParsed.params.driverNic.trim().toUpperCase();
+        }
+        if (!finalDriverPhone && aiParsed.params.driverPhone) {
+          finalDriverPhone = aiParsed.params.driverPhone.trim();
+        }
+        if (!vehicleNo && aiParsed.params.vehicleNumber) {
+          vehicleNo = aiParsed.params.vehicleNumber.trim().toUpperCase();
+        }
+      }
+    }
+
+    // Look up Driver in Driver Profiles Memory (check candidate name or whole query)
     const saved = finalDriverName ? await findAirforceDriverProfile(finalDriverName) : await findAirforceDriverProfile(text);
     if (saved) {
       finalDriverName = saved.driver_name || finalDriverName || saved.nickname;
@@ -1221,8 +1240,15 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       }
     }
 
-    clientName = clientName || "MAS HOLDINGS";
-    amountNum = amountNum || 45000;
+    if (!clientName || !amountNum) {
+      const askDetails =
+        `⚠️ *Chithila Transport Invoice විස්තර අවශ්‍යයි*\n\n` +
+        `කරුණාකර Client ගේ නම සහ මුදල සඳහන් කරන්න:\n` +
+        `_උදා: Chithila invoice client: Hayleys, amount: 45000, route: BIA to Biyagama, lorry: 8993_`;
+      await sendEvolutionWhatsApp({ to: senderNumber, message: askDetails });
+      return { handled: true, replyText: askDetails };
+    }
+
     routeStr = routeStr || "BIA to Biyagama";
 
     const routeParts = routeStr.split(/\s+(?:to|-|➔)\s+/i);
@@ -2072,6 +2098,53 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
         userName: user?.full_name || (isDad ? "Dad" : "User"),
         isDad,
         intent: { intent: "TASK_VIEW_TODAY" },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "BRIEFING_WEEK") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: { intent: "BRIEFING_WEEK" },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "HABIT_LOG") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: {
+          intent: "HABIT_LOG",
+          data: { habitName: aiResult.params.habitName || text },
+        },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "HABIT_VIEW") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: { intent: "HABIT_VIEW" },
+      });
+      await sendAssistantReply(brainReply);
+      return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "AUTOPILOT_VIEW") {
+      const brainReply = await executeSecondBrainCommand({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        intent: { intent: "AUTOPILOT_VIEW" },
       });
       await sendAssistantReply(brainReply);
       return { handled: true, replyText: brainReply };
