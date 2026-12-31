@@ -742,7 +742,6 @@ export interface TimetableSlot {
   completed?: boolean;
 }
 
-<<<<<<< HEAD
 export interface FriendContactRecord {
   id: string;
   owner_id: string;
@@ -753,8 +752,6 @@ export interface FriendContactRecord {
   created_at: string;
 }
 
-=======
->>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
 export interface UserTimetableRecord {
   id: string;
   owner_id: string;
