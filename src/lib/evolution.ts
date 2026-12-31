@@ -777,6 +777,25 @@ export interface EvolutionSendVoiceParams {
 }
 
 /**
+ * Detects audio format and mime type from buffer magic numbers.
+ */
+export function detectAudioFormat(buf: Buffer): { mime: string; ext: string } {
+  if (buf.length >= 12 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WAVE") {
+    return { mime: "audio/wav", ext: "wav" };
+  }
+  if (buf.length >= 4 && buf.toString("ascii", 0, 4) === "OggS") {
+    return { mime: "audio/ogg", ext: "ogg" };
+  }
+  if (
+    (buf.length >= 3 && buf.toString("ascii", 0, 3) === "ID3") ||
+    (buf.length >= 2 && buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0)
+  ) {
+    return { mime: "audio/mp3", ext: "mp3" };
+  }
+  return { mime: "audio/mp3", ext: "mp3" };
+}
+
+/**
  * Sends a native WhatsApp Voice Note (PTT) via Evolution API
  */
 export async function sendEvolutionWhatsAppVoice(params: EvolutionSendVoiceParams): Promise<{ ok: boolean; error?: string; messageId?: string }> {
@@ -790,8 +809,9 @@ export async function sendEvolutionWhatsAppVoice(params: EvolutionSendVoiceParam
     return { ok: false, error: "Invalid target phone number" };
   }
 
+  const format = detectAudioFormat(params.audioBuffer);
   const base64Audio = params.audioBuffer.toString("base64");
-  const dataUri = `data:audio/mp3;base64,${base64Audio}`;
+  const dataUri = `data:${format.mime};base64,${base64Audio}`;
 
   if (apiUrl && apiKey && enabled !== false) {
     try {
@@ -813,7 +833,7 @@ export async function sendEvolutionWhatsAppVoice(params: EvolutionSendVoiceParam
 
       const data = await res.json().catch(() => ({}));
       if (res.ok && (data?.key?.id || data?.id || data?.status === "PENDING" || data?.status === "SUCCESS")) {
-        console.log(`[Evolution Voice] Sent voice note successfully to ${targetNumber}`);
+        console.log(`[Evolution Voice] Sent voice note successfully to ${targetNumber} (${format.mime})`);
         return { ok: true, messageId: data?.key?.id || data?.id };
       }
 
@@ -827,9 +847,9 @@ export async function sendEvolutionWhatsAppVoice(params: EvolutionSendVoiceParam
         body: JSON.stringify({
           number: targetNumber,
           mediatype: "audio",
-          mimetype: "audio/mp3",
+          mimetype: format.mime,
           media: base64Audio,
-          fileName: "voice-note.mp3",
+          fileName: `voice-note.${format.ext}`,
           ptt: true,
           options: {
             delay: 1200,
@@ -841,7 +861,7 @@ export async function sendEvolutionWhatsAppVoice(params: EvolutionSendVoiceParam
 
       const data2 = await res2.json().catch(() => ({}));
       if (res2.ok) {
-        console.log(`[Evolution Voice] Sent voice note via sendMedia to ${targetNumber}`);
+        console.log(`[Evolution Voice] Sent voice note via sendMedia to ${targetNumber} (${format.mime})`);
         return { ok: true, messageId: data2?.key?.id || data2?.id };
       }
     } catch (err) {

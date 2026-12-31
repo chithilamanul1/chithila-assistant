@@ -3,10 +3,71 @@
  * Generates natural, human-sounding audio responses for WhatsApp Voice Notes (PTT).
  *
  * Supported engines (Cascading with automatic fallback):
- * 1. Google Gemini 3.8 Flash TTS (gemini-3.8-flash-tts / gemini-3.8-flash-lite-tts) with studio-grade delivery & emotion
- * 2. Google Cloud Text-to-Speech API (Neural2 / Journey voices via GOOGLE_TTS_API_KEY)
- * 3. Google Official Sinhala Neural Speech Model (translate_tts with authentic Sri Lankan Sinhala phonetics)
+ * 1. Google Gemini 2.5 / 2.0 / 3.8 Flash Multimodal Audio TTS with studio-grade delivery & emotion
+ * 2. Google Cloud Text-to-Speech API (Journey / Neural2 South Asian voices via GOOGLE_TTS_API_KEY)
+ * 3. Modern Google Neural Speech Model (with authentic Sri Lankan Sinhala & Singlish phonetics)
  */
+
+/**
+ * Gets the active Google AI / Cloud API key, preferring valid keys starting with 'AIzaSy'.
+ */
+function getGoogleApiKey(): string {
+  const ttsKey = (process.env.GOOGLE_TTS_API_KEY || "").trim();
+  const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
+
+  if (ttsKey.startsWith("AIzaSy")) return ttsKey;
+  if (geminiKey.startsWith("AIzaSy")) return geminiKey;
+  if (ttsKey && !ttsKey.includes("ByWPPi") && !ttsKey.startsWith("AQ.")) return ttsKey;
+  if (geminiKey && !geminiKey.includes("ByWPPi") && !geminiKey.startsWith("AQ.")) return geminiKey;
+  return ttsKey || geminiKey;
+}
+
+/**
+ * Encapsulates raw 16-bit little-endian PCM audio in a standard 44-byte RIFF WAV container.
+ * Required for Gemini Flash Audio which outputs raw PCM 24000Hz mono.
+ */
+export function pcmToWav(
+  pcmBuffer: Buffer,
+  sampleRate = 24000,
+  numChannels = 1,
+  bitsPerSample = 16
+): Buffer {
+  // If already WAV (starts with 'RIFF'), return as is
+  if (
+    pcmBuffer.length >= 12 &&
+    pcmBuffer.toString("ascii", 0, 4) === "RIFF" &&
+    pcmBuffer.toString("ascii", 8, 12) === "WAVE"
+  ) {
+    return pcmBuffer;
+  }
+
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const dataSize = pcmBuffer.length;
+  const chunkSize = 36 + dataSize;
+  const header = Buffer.alloc(44);
+
+  // RIFF chunk descriptor
+  header.write("RIFF", 0);
+  header.writeUInt32LE(chunkSize, 4);
+  header.write("WAVE", 8);
+
+  // "fmt " sub-chunk
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16); // Subchunk1Size (16 for PCM)
+  header.writeUInt16LE(1, 20); // AudioFormat (1 for PCM)
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+
+  // "data" sub-chunk
+  header.write("data", 36);
+  header.writeUInt32LE(dataSize, 40);
+
+  return Buffer.concat([header, pcmBuffer]);
+}
 
 /**
  * Strips markdown, emojis, URLs, and technical codes so TTS reads clean speech.
@@ -140,21 +201,27 @@ function splitIntoTTSChunks(text: string, maxLength = 160): string[] {
 }
 
 /**
- * Synthesizes expressive, human-like speech using Google's flagship Gemini 3.8 Flash TTS model.
- * Directs conversational tone and emotion via speech_metadata.
+ * Synthesizes expressive, human-like speech using Google's flagship Gemini Flash Audio models.
+ * Uses native multimodal speech synthesis with human conversational warmth and Sri Lankan cadence.
  */
 async function synthesizeGeminiFlashTTS(
   text: string,
-  style = "warm, colloquial, friendly Sri Lankan buddy tone"
+  preferredVoice: "Puck" | "Aoede" | "Charon" | "Fenrir" | "Kore" = "Puck"
 ): Promise<Buffer | null> {
-  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_TTS_API_KEY || "").trim();
-  if (!apiKey || apiKey.includes("ByWPPi")) return null;
+  const apiKey = getGoogleApiKey();
+  if (!apiKey) return null;
 
+  // Active production models that support native AUDIO generation
   const candidateModels = [
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-exp",
+    "gemini-3.0-flash-tts",
     "gemini-3.8-flash-tts",
-    "gemini-3.8-flash-lite-tts",
-    "gemini-2.5-flash-preview-tts",
   ];
+
+  const speechPrompt =
+    `You are speaking as a friendly Sri Lankan personal assistant on WhatsApp. Say the following text aloud with a natural, warm, human conversational tone. Speak smoothly with authentic Sri Lankan cadence and clear pronunciation. Do not read bullet points, asterisks, or IDs. Do not output any preface or text, speak only the exact message:\n\n${text}`;
 
   for (const model of candidateModels) {
     try {
@@ -162,15 +229,8 @@ async function synthesizeGeminiFlashTTS(
       const payload = {
         contents: [
           {
-            parts: [
-              {
-                text,
-                speech_metadata: {
-                  style,
-                  speaker: "ChithilaAssistant",
-                },
-              },
-            ],
+            role: "user",
+            parts: [{ text: speechPrompt }],
           },
         ],
         generationConfig: {
@@ -178,7 +238,7 @@ async function synthesizeGeminiFlashTTS(
           speechConfig: {
             voiceConfig: {
               prebuiltVoiceConfig: {
-                voiceName: "Puck",
+                voiceName: preferredVoice,
               },
             },
           },
@@ -189,20 +249,32 @@ async function synthesizeGeminiFlashTTS(
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(12000),
       });
 
-      if (res.ok) {
-        const data = await res.json().catch(() => null);
-        const part = data?.candidates?.[0]?.content?.parts?.[0];
-        const base64Audio = part?.inlineData?.data;
-        if (base64Audio) {
-          console.log(`[Gemini Flash TTS] Generated voice note successfully using ${model}`);
-          return Buffer.from(base64Audio, "base64");
-        }
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        console.warn(`[Gemini Flash TTS] Model ${model} returned HTTP ${res.status}: ${errText.slice(0, 160)}`);
+        continue;
       }
-    } catch (err) {
-      console.warn(`[Gemini Flash TTS Exception for ${model}]`, err);
+
+      const data = await res.json().catch(() => null);
+      const candidate = data?.candidates?.[0];
+      const part = candidate?.content?.parts?.find((p: any) => p?.inlineData?.data);
+      if (part?.inlineData?.data) {
+        const rawBuf = Buffer.from(part.inlineData.data, "base64");
+        const mimeType = (part.inlineData.mimeType || "").toLowerCase();
+        // Convert raw PCM to standard WAV if needed
+        const audioBuf =
+          mimeType.includes("pcm") || !rawBuf.toString("ascii", 0, 4).startsWith("RIFF")
+            ? pcmToWav(rawBuf, 24000)
+            : rawBuf;
+
+        console.log(`[Gemini Flash TTS] Generated voice note successfully using ${model} (${audioBuf.length} bytes, voice: ${preferredVoice})`);
+        return audioBuf;
+      }
+    } catch (err: any) {
+      console.warn(`[Gemini Flash TTS Exception for ${model}]`, err?.message || err);
     }
   }
 
@@ -210,37 +282,53 @@ async function synthesizeGeminiFlashTTS(
 }
 
 /**
- * Synthesizes English speech using Google Cloud Text-to-Speech API with Neural2/Journey voices.
+ * Synthesizes South Asian English or Sinhala speech using Google Cloud Text-to-Speech API.
+ * Uses Journey / Neural2 studio voices.
  */
-async function synthesizeGoogleCloudTTS(text: string): Promise<Buffer | null> {
-  const apiKey = (
-    process.env.GOOGLE_TTS_API_KEY ||
-    process.env.GEMINI_API_KEY ||
-    ""
-  ).trim();
+async function synthesizeGoogleCloudTTS(text: string, lang: "si" | "en" = "en"): Promise<Buffer | null> {
+  const apiKey = getGoogleApiKey();
+  if (!apiKey) return null;
 
-  if (!apiKey || apiKey.includes("ByWPPi")) return null;
+  // South Asian voices with Journey human-actor synthesis
+  const voiceConfigs =
+    lang === "en"
+      ? [
+          { languageCode: "en-IN", name: "en-IN-Journey-D" }, // Male human Journey voice
+          { languageCode: "en-IN", name: "en-IN-Neural2-B" },
+          { languageCode: "en-IN", name: "en-IN-Journey-F" }, // Female human Journey voice
+          { languageCode: "en-IN", name: "en-IN-Wavenet-B" },
+        ]
+      : [
+          { languageCode: "si-LK", name: "si-LK-Standard-A" },
+        ];
 
-  try {
-    const res = await fetch(`https://texttospeech.googleapis.com/v1/text:synthesize?key=${apiKey}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        input: { text },
-        voice: { languageCode: "en-IN", name: "en-IN-Neural2-B" }, // Natural South Asian English
-        audioConfig: { audioEncoding: "MP3", speakingRate: 1.0 },
-      }),
-      signal: AbortSignal.timeout(8000),
-    });
+  for (const voice of voiceConfigs) {
+    try {
+      const res = await fetch(`https://texttospeech.googleapis.com/v1/text:synthesize?key=${apiKey}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          input: { text },
+          voice,
+          audioConfig: {
+            audioEncoding: "MP3",
+            speakingRate: 1.02,
+            pitch: 0.0,
+          },
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
 
-    if (res.ok) {
-      const data = await res.json().catch(() => null);
-      if (data?.audioContent) {
-        return Buffer.from(data.audioContent, "base64");
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.audioContent) {
+          console.log(`[Google Cloud TTS] Synthesized audio with ${voice.name} (${lang})`);
+          return Buffer.from(data.audioContent, "base64");
+        }
       }
+    } catch (err: any) {
+      console.warn(`[Google Cloud TTS Exception for ${voice.name}]`, err?.message || err);
     }
-  } catch (err) {
-    console.warn("[Google Cloud TTS Exception]", err);
   }
 
   return null;
@@ -259,39 +347,50 @@ export async function generateSinhalaTTS(
   const { text: spokenScript, lang } = await prepareSpokenScriptForVoiceNote(text, preferredLang);
   if (!spokenScript) return null;
 
-  // 2. Primary: Synthesize with Google Gemini 3.8 Flash TTS
+  // 2. Primary: Synthesize with Google Gemini Flash Multimodal Audio TTS (supports Sinhala, Singlish & English)
   const geminiAudio = await synthesizeGeminiFlashTTS(spokenScript);
   if (geminiAudio) return geminiAudio;
 
-  // 3. If English and Cloud TTS key available, synthesize with Google Cloud Neural voice
-  if (lang === "en") {
-    const cloudAudio = await synthesizeGoogleCloudTTS(spokenScript);
-    if (cloudAudio) return cloudAudio;
-  }
+  // 3. Secondary: Google Cloud Text-to-Speech API (Journey / Neural2 voices)
+  const cloudAudio = await synthesizeGoogleCloudTTS(spokenScript, lang);
+  if (cloudAudio) return cloudAudio;
 
-  // 4. Fallback: Synthesize with Google's Sinhala Neural Voice Model (translate_tts with si / en)
+  // 4. Fallback: Synthesize with Google's Neural Sinhala / Multilingual Speech Model
   const chunks = splitIntoTTSChunks(spokenScript, 160);
   const audioBuffers: Buffer[] = [];
 
   for (const chunk of chunks) {
     try {
-      const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=${lang}&client=tw-ob`;
+      // Use gtx client endpoint with proper headers
+      const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=${lang}&client=gtx`;
       const res = await fetch(url, {
         headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
           Accept: "audio/mpeg,audio/*;q=0.9",
         },
         signal: AbortSignal.timeout(8000),
       });
 
-      if (!res.ok) {
-        console.warn(`[Google Sinhala TTS] Fetch chunk failed: HTTP ${res.status}`);
-        continue;
-      }
-
-      const arrayBuf = await res.arrayBuffer();
-      if (arrayBuf.byteLength > 0) {
-        audioBuffers.push(Buffer.from(arrayBuf));
+      if (res.ok) {
+        const arrayBuf = await res.arrayBuffer();
+        if (arrayBuf.byteLength > 0) {
+          audioBuffers.push(Buffer.from(arrayBuf));
+        }
+      } else {
+        // Fallback to tw-ob if gtx fails
+        const urlFallback = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=${lang}&client=tw-ob`;
+        const resFb = await fetch(urlFallback, {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+          },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (resFb.ok) {
+          const arrayBuf = await resFb.arrayBuffer();
+          if (arrayBuf.byteLength > 0) {
+            audioBuffers.push(Buffer.from(arrayBuf));
+          }
+        }
       }
     } catch (err) {
       console.warn("[Google Sinhala TTS] Error generating audio chunk:", err);

@@ -12,7 +12,13 @@ export interface TranscribeAudioParams {
 
 export async function transcribeSinhalaAudio(params: TranscribeAudioParams): Promise<string | null> {
   const openRouterKey = (process.env.OPENROUTER_API_KEY || "").trim();
-  const directGeminiKey = (process.env.GEMINI_API_KEY || "").trim();
+  const directGeminiKey = (
+    process.env.GEMINI_API_KEY?.startsWith("AIzaSy")
+      ? process.env.GEMINI_API_KEY
+      : process.env.GOOGLE_TTS_API_KEY?.startsWith("AIzaSy")
+        ? process.env.GOOGLE_TTS_API_KEY
+        : process.env.GEMINI_API_KEY || process.env.GOOGLE_TTS_API_KEY || ""
+  ).trim();
 
   if (!params.base64Audio) {
     return null;

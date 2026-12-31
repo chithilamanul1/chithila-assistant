@@ -1020,7 +1020,13 @@ export async function synthesizeMemoraeRecallWithAI(params: {
   userName: string;
 }): Promise<string | null> {
   const openRouterKey = (process.env.OPENROUTER_API_KEY || "").trim();
-  const directGeminiKey = (process.env.GEMINI_API_KEY || "").trim();
+  const directGeminiKey = (
+    process.env.GEMINI_API_KEY?.startsWith("AIzaSy")
+      ? process.env.GEMINI_API_KEY
+      : process.env.GOOGLE_TTS_API_KEY?.startsWith("AIzaSy")
+        ? process.env.GOOGLE_TTS_API_KEY
+        : process.env.GEMINI_API_KEY || process.env.GOOGLE_TTS_API_KEY || ""
+  ).trim();
 
   const prompt =
     `You are the Memorae personal Second Brain AI for ${params.userName} in Sri Lanka.\n` +

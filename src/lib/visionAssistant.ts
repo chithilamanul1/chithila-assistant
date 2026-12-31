@@ -49,7 +49,13 @@ export async function analyzeWhatsAppPhotoWithVision(params: {
   caption?: string;
 }): Promise<VisionAnalysisResult | null> {
   const openRouterKey = (process.env.OPENROUTER_API_KEY || "").trim();
-  const directGeminiKey = (process.env.GEMINI_API_KEY || "").trim();
+  const directGeminiKey = (
+    process.env.GEMINI_API_KEY?.startsWith("AIzaSy")
+      ? process.env.GEMINI_API_KEY
+      : process.env.GOOGLE_TTS_API_KEY?.startsWith("AIzaSy")
+        ? process.env.GOOGLE_TTS_API_KEY
+        : process.env.GEMINI_API_KEY || process.env.GOOGLE_TTS_API_KEY || ""
+  ).trim();
 
   if (!params.base64Image) return null;
 
