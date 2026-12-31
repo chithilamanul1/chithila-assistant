@@ -52,6 +52,11 @@ import type {
   TimetableSlot,
   TimetableCategory,
   FriendContactRecord,
+  AccessStatus,
+  PreferredLanguage,
+  PersonaTone,
+  UserFeatureFlags,
+  MagicLoginTokenRecord,
 } from "./types";
 
 interface LocalStore {
@@ -83,6 +88,7 @@ interface LocalStore {
   autopilot_rules?: AutopilotRuleRecord[];
   user_timetables?: UserTimetableRecord[];
   friends?: FriendContactRecord[];
+  magic_login_tokens?: MagicLoginTokenRecord[];
 }
 
 export const DEFAULT_CLIENT_PROFILES: ClientProfile[] = [
@@ -4883,7 +4889,10 @@ export async function listUserTasks(
   );
 }
 
-export async function listAllMemories(ownerId?: string): Promise<MemoryRecord[]> {
+export async function listAllMemories(
+  ownerId?: string,
+  opts?: { strictOwner?: boolean }
+): Promise<MemoryRecord[]> {
   const byId = new Map<string, MemoryRecord>();
 
   const pg = getPgPool();
@@ -4935,6 +4944,9 @@ export async function listAllMemories(ownerId?: string): Promise<MemoryRecord[]>
 
   if (!ownerId) return merged;
   const aliases = await resolveOwnerAliases(ownerId);
+  if (opts?.strictOwner) {
+    return merged.filter((m) => aliases.has(m.owner_id));
+  }
   return merged.filter((m) => aliases.has(m.owner_id) || Boolean(m.is_shared));
 }
 
@@ -5175,10 +5187,14 @@ export async function createFamilyExpense(params: {
 
 export async function listFamilyExpenses(params?: {
   ownerId?: string;
+  strictOwner?: boolean;
   member?: FamilyMember | "ALL";
   month?: string; // YYYY-MM
   limit?: number;
 }): Promise<FamilyExpenseRecord[]> {
+  const aliases = params?.strictOwner && params?.ownerId
+    ? await resolveOwnerAliases(params.ownerId)
+    : null;
   const pg = getPgPool();
   if (pg) {
     try {
@@ -5197,14 +5213,14 @@ export async function listFamilyExpenses(params?: {
 
       query += ` ORDER BY expense_date DESC, created_at DESC`;
 
-      if (params?.limit) {
+      if (params?.limit && !aliases) {
         args.push(params.limit);
         query += ` LIMIT $${args.length}`;
       }
 
       const res = await pg.query(query, args);
       if (res.rows) {
-        return res.rows.map((r: any) => ({
+        let rows = res.rows.map((r: any) => ({
           id: r.id,
           owner_id: r.owner_id,
           member: r.member as FamilyMember,
@@ -5215,6 +5231,13 @@ export async function listFamilyExpenses(params?: {
           created_at: r.created_at,
           updated_at: r.updated_at,
         }));
+        if (aliases) {
+          rows = rows.filter((r) => aliases.has(r.owner_id));
+        }
+        if (params?.limit) {
+          rows = rows.slice(0, params.limit);
+        }
+        return rows;
       }
     } catch (err) {
       console.warn("[Postgres listFamilyExpenses fallback to local]", err);
@@ -5223,6 +5246,10 @@ export async function listFamilyExpenses(params?: {
 
   const store = await readLocalStore();
   let expenses = store.family_expenses || [];
+
+  if (aliases) {
+    expenses = expenses.filter((e) => aliases.has(e.owner_id));
+  }
 
   if (params?.member && params.member !== "ALL") {
     expenses = expenses.filter((e) => e.member === params.member);
@@ -6022,53 +6049,377 @@ export async function listFriends(): Promise<FriendContactRecord[]> {
   return [...list].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+export async function findFriendById(id: string): Promise<FriendContactRecord | null> {
+  const store = await readLocalStore();
+  return (store.friends || []).find((f) => f.id === id) || null;
+}
+
+export async function findFriendByPhone(phone: string): Promise<FriendContactRecord | null> {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.length < 9) return null;
+  const tail = digits.slice(-9);
+  const store = await readLocalStore();
+  return (store.friends || []).find((f) => f.phone.replace(/\D/g, "").slice(-9) === tail) || null;
+}
+
 export async function createFriend(params: {
   owner_id: string;
+  user_id?: string | null;
   name: string;
   phone: string;
   group?: FriendContactRecord["group"];
   notes?: string | null;
+  access_status?: AccessStatus;
+  bot_access_enabled?: boolean;
+  monthly_quota_limit?: number;
+  daily_quota_limit?: number;
+  preferred_language?: PreferredLanguage;
+  persona_tone?: PersonaTone;
+  feature_flags?: UserFeatureFlags;
 }): Promise<FriendContactRecord> {
+  const cleanPhone = params.phone.replace(/\D/g, "");
   const record: FriendContactRecord = {
     id: crypto.randomUUID(),
     owner_id: params.owner_id,
+    user_id: params.user_id ?? null,
     name: params.name.trim(),
-    phone: params.phone.replace(/\D/g, ""),
+    phone: cleanPhone,
     group: params.group || "FRIEND",
     notes: params.notes?.trim() || null,
+    access_status: params.access_status || "ACTIVE",
+    bot_access_enabled: params.bot_access_enabled ?? true,
+    monthly_quota_limit: params.monthly_quota_limit ?? 100,
+    monthly_quota_used: 0,
+    daily_quota_limit: params.daily_quota_limit ?? 25,
+    daily_quota_used: 0,
+    quota_reset_date: new Date().toISOString().slice(0, 10),
+    preferred_language: params.preferred_language || "singlish",
+    persona_tone: params.persona_tone || "friendly",
+    feature_flags: params.feature_flags || { expenses: true, voice: true, timetable: true, memories: true },
     created_at: new Date().toISOString(),
   };
 
+  let saved: FriendContactRecord = record;
   await mutateLocalStore((store) => {
     store.friends = store.friends || [];
     const existingIdx = store.friends.findIndex(
-      (f) => f.phone.slice(-9) === record.phone.slice(-9) && record.phone.length >= 9
+      (f) => f.phone.replace(/\D/g, "").slice(-9) === cleanPhone.slice(-9) && cleanPhone.length >= 9
     );
     if (existingIdx >= 0) {
-      store.friends[existingIdx] = {
-        ...store.friends[existingIdx],
+      const existing = store.friends[existingIdx];
+      saved = {
+        ...existing,
         name: record.name,
         phone: record.phone,
         group: record.group,
         notes: record.notes,
+        user_id: params.user_id !== undefined ? params.user_id : existing.user_id,
+        access_status: params.access_status ?? existing.access_status ?? "ACTIVE",
+        bot_access_enabled: params.bot_access_enabled ?? existing.bot_access_enabled ?? true,
+        monthly_quota_limit: params.monthly_quota_limit ?? existing.monthly_quota_limit ?? 100,
+        daily_quota_limit: params.daily_quota_limit ?? existing.daily_quota_limit ?? 25,
+        preferred_language: params.preferred_language ?? existing.preferred_language ?? "singlish",
+        persona_tone: params.persona_tone ?? existing.persona_tone ?? "friendly",
+        feature_flags: params.feature_flags ?? existing.feature_flags,
       };
+      store.friends[existingIdx] = saved;
     } else {
       store.friends.push(record);
     }
   });
 
-  return record;
+  return saved;
+}
+
+export async function updateFriend(
+  id: string,
+  patch: Partial<Omit<FriendContactRecord, "id" | "created_at">>
+): Promise<FriendContactRecord | null> {
+  let updated: FriendContactRecord | null = null;
+  await mutateLocalStore((store) => {
+    store.friends = store.friends || [];
+    const idx = store.friends.findIndex((f) => f.id === id);
+    if (idx < 0) return;
+    updated = {
+      ...store.friends[idx],
+      ...patch,
+    };
+    store.friends[idx] = updated;
+  });
+  return updated;
 }
 
 export async function deleteFriend(id: string): Promise<boolean> {
   let removed = false;
   await mutateLocalStore((store) => {
     store.friends = store.friends || [];
+    const target = store.friends.find((f) => f.id === id);
     const before = store.friends.length;
     store.friends = store.friends.filter((f) => f.id !== id);
     removed = store.friends.length < before;
+
+    // Immediately revoke matching USER portal account if any
+    if (target && store.users) {
+      const tail = target.phone.replace(/\D/g, "").slice(-9);
+      store.users = store.users.map((u) => {
+        if (
+          u.role === "USER" &&
+          (u.id === target.user_id ||
+            (tail.length === 9 && (u.phone || "").replace(/\D/g, "").slice(-9) === tail))
+        ) {
+          return {
+            ...u,
+            is_active: false,
+            access_status: "SUSPENDED",
+            bot_access_enabled: false,
+            updated_at: new Date().toISOString(),
+          };
+        }
+        return u;
+      });
+    }
   });
   return removed;
+}
+
+function colomboDateKey(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Colombo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+}
+
+export async function upsertFriendPortalUser(params: {
+  name: string;
+  phone: string;
+  access_status?: AccessStatus;
+  bot_access_enabled?: boolean;
+  monthly_quota_limit?: number;
+  daily_quota_limit?: number;
+  preferred_language?: PreferredLanguage;
+  persona_tone?: PersonaTone;
+  feature_flags?: UserFeatureFlags;
+}): Promise<PortalUser> {
+  const digits = params.phone.replace(/\D/g, "");
+  const tail = digits.slice(-9);
+  const now = new Date().toISOString();
+  const status = params.access_status || "ACTIVE";
+  const isActive = status === "ACTIVE";
+  let savedUser!: PortalUser;
+
+  await mutateLocalStore((store) => {
+    store.users = store.users || [];
+    const idx = store.users.findIndex(
+      (u) => tail.length === 9 && (u.phone || "").replace(/\D/g, "").slice(-9) === tail
+    );
+
+    if (idx >= 0) {
+      const existing = store.users[idx];
+      savedUser = {
+        ...existing,
+        full_name: params.name.trim() || existing.full_name,
+        phone: digits,
+        is_active: existing.role === "ADMIN" ? existing.is_active : isActive,
+        access_status: status,
+        bot_access_enabled: params.bot_access_enabled ?? existing.bot_access_enabled ?? isActive,
+        monthly_quota_limit: params.monthly_quota_limit ?? existing.monthly_quota_limit ?? 100,
+        daily_quota_limit: params.daily_quota_limit ?? existing.daily_quota_limit ?? 25,
+        preferred_language: params.preferred_language ?? existing.preferred_language ?? "singlish",
+        persona_tone: params.persona_tone ?? existing.persona_tone ?? "friendly",
+        feature_flags: params.feature_flags ?? existing.feature_flags ?? {
+          expenses: true,
+          voice: true,
+          timetable: true,
+          memories: true,
+        },
+        updated_at: now,
+      };
+      store.users[idx] = savedUser;
+    } else {
+      const randomPin = crypto.randomBytes(16).toString("hex");
+      savedUser = {
+        id: `user_${crypto.randomUUID()}`,
+        username: `wa_${tail || digits}`,
+        full_name: params.name.trim(),
+        phone: digits,
+        role: "USER",
+        assigned_vehicle: null,
+        pin_hash: hashPin(randomPin),
+        is_active: isActive,
+        access_status: status,
+        bot_access_enabled: params.bot_access_enabled ?? isActive,
+        monthly_quota_limit: params.monthly_quota_limit ?? 100,
+        monthly_quota_used: 0,
+        daily_quota_limit: params.daily_quota_limit ?? 25,
+        daily_quota_used: 0,
+        quota_reset_date: colomboDateKey(),
+        preferred_language: params.preferred_language ?? "singlish",
+        persona_tone: params.persona_tone ?? "friendly",
+        feature_flags: params.feature_flags ?? {
+          expenses: true,
+          voice: true,
+          timetable: true,
+          memories: true,
+        },
+        created_at: now,
+        updated_at: now,
+      };
+      store.users.push(savedUser);
+    }
+  });
+
+  return savedUser;
+}
+
+export async function createMagicLoginToken(
+  userId: string,
+  phone: string
+): Promise<MagicLoginTokenRecord> {
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 15 * 60 * 1000); // 15 minutes
+  const record: MagicLoginTokenRecord = {
+    id: crypto.randomUUID(),
+    token: crypto.randomBytes(24).toString("base64url"),
+    user_id: userId,
+    phone: phone.replace(/\D/g, ""),
+    expires_at: expiresAt.toISOString(),
+    used_at: null,
+    created_at: now.toISOString(),
+  };
+
+  await mutateLocalStore((store) => {
+    store.magic_login_tokens = (store.magic_login_tokens || []).filter(
+      (t) => new Date(t.expires_at).getTime() > now.getTime() && !t.used_at
+    );
+    store.magic_login_tokens.push(record);
+  });
+
+  return record;
+}
+
+export async function verifyAndConsumeMagicLoginToken(
+  token: string
+): Promise<PortalUser | null> {
+  const clean = token.trim();
+  if (!clean) return null;
+
+  const nowMs = Date.now();
+  let matchedUserId: string | null = null;
+
+  await mutateLocalStore((store) => {
+    const tokens = store.magic_login_tokens || [];
+    const idx = tokens.findIndex((t) => t.token === clean);
+    if (idx < 0) return;
+
+    const rec = tokens[idx];
+    if (rec.used_at) return;
+    if (new Date(rec.expires_at).getTime() < nowMs) return;
+
+    tokens[idx] = { ...rec, used_at: new Date(nowMs).toISOString() };
+    matchedUserId = rec.user_id;
+  });
+
+  if (!matchedUserId) return null;
+  const store = await readLocalStore();
+  const user = (store.users || []).find((u) => u.id === matchedUserId) || (await findUserById(matchedUserId));
+  if (!user || !user.is_active) return null;
+  if (user.access_status && user.access_status !== "ACTIVE") return null;
+  return user;
+}
+
+export async function checkAndConsumeQuota(userId: string): Promise<{
+  allowed: boolean;
+  reason?: "DAILY_LIMIT" | "MONTHLY_LIMIT" | "SUSPENDED";
+  dailyUsed: number;
+  dailyLimit: number;
+  monthlyUsed: number;
+  monthlyLimit: number;
+}> {
+  const today = colomboDateKey();
+  const thisMonth = today.slice(0, 7);
+  let result: {
+    allowed: boolean;
+    reason?: "DAILY_LIMIT" | "MONTHLY_LIMIT" | "SUSPENDED";
+    dailyUsed: number;
+    dailyLimit: number;
+    monthlyUsed: number;
+    monthlyLimit: number;
+  } = {
+    allowed: true,
+    dailyUsed: 0,
+    dailyLimit: 999999,
+    monthlyUsed: 0,
+    monthlyLimit: 999999,
+  };
+
+  await mutateLocalStore((store) => {
+    store.users = store.users || [];
+    const idx = store.users.findIndex((u) => u.id === userId);
+    if (idx < 0) return;
+
+    const user = store.users[idx];
+    if (user.role === "ADMIN") return;
+
+    if (!user.is_active || (user.access_status && user.access_status !== "ACTIVE")) {
+      result = {
+        allowed: false,
+        reason: "SUSPENDED",
+        dailyUsed: user.daily_quota_used ?? 0,
+        dailyLimit: user.daily_quota_limit ?? 25,
+        monthlyUsed: user.monthly_quota_used ?? 0,
+        monthlyLimit: user.monthly_quota_limit ?? 100,
+      };
+      return;
+    }
+
+    const dailyLimit = user.daily_quota_limit ?? 25;
+    const monthlyLimit = user.monthly_quota_limit ?? 100;
+    const prevDate = user.quota_reset_date || "";
+    const prevMonth = prevDate.slice(0, 7);
+
+    let dailyUsed = prevDate === today ? (user.daily_quota_used ?? 0) : 0;
+    let monthlyUsed = prevMonth === thisMonth ? (user.monthly_quota_used ?? 0) : 0;
+
+    if (dailyUsed >= dailyLimit) {
+      result = { allowed: false, reason: "DAILY_LIMIT", dailyUsed, dailyLimit, monthlyUsed, monthlyLimit };
+      return;
+    }
+    if (monthlyUsed >= monthlyLimit) {
+      result = { allowed: false, reason: "MONTHLY_LIMIT", dailyUsed, dailyLimit, monthlyUsed, monthlyLimit };
+      return;
+    }
+
+    dailyUsed += 1;
+    monthlyUsed += 1;
+
+    store.users[idx] = {
+      ...user,
+      daily_quota_used: dailyUsed,
+      monthly_quota_used: monthlyUsed,
+      quota_reset_date: today,
+      updated_at: new Date().toISOString(),
+    };
+
+    // Keep matching friend contact quota in sync
+    if (store.friends && user.phone) {
+      const tail = user.phone.replace(/\D/g, "").slice(-9);
+      const fIdx = store.friends.findIndex((f) => f.phone.replace(/\D/g, "").slice(-9) === tail);
+      if (fIdx >= 0) {
+        store.friends[fIdx] = {
+          ...store.friends[fIdx],
+          daily_quota_used: dailyUsed,
+          monthly_quota_used: monthlyUsed,
+          quota_reset_date: today,
+        };
+      }
+    }
+
+    result = { allowed: true, dailyUsed, dailyLimit, monthlyUsed, monthlyLimit };
+  });
+
+  return result;
 }
 
 export function formatTimetableForWhatsApp(timetable: UserTimetableRecord): string {

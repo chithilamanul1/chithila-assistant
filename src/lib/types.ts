@@ -26,7 +26,17 @@ export function getDocTypeLabel(docType: DocType, customLabel?: string | null): 
   return DOC_TYPES.find((d) => d.value === docType)?.label ?? docType;
 }
 
-export type UserRole = "ADMIN" | "DRIVER" | "GPS_VIEWER";
+export type UserRole = "ADMIN" | "DRIVER" | "GPS_VIEWER" | "USER";
+export type AccessStatus = "ACTIVE" | "PENDING" | "SUSPENDED";
+export type PreferredLanguage = "en" | "si" | "singlish";
+export type PersonaTone = "friendly" | "respectful" | "professional";
+
+export interface UserFeatureFlags {
+  expenses?: boolean;
+  voice?: boolean;
+  timetable?: boolean;
+  memories?: boolean;
+}
 export type MailProvider = "gmail" | "titan" | "demo" | "manual";
 export type POStatus = "PENDING" | "DOCS_STAGED" | "SUBMITTED" | "ERROR";
 export type PaymentStatus = "UNBILLED" | "INVOICED" | "PAID";
@@ -67,8 +77,28 @@ export interface PortalUser {
   nic_number?: string | null;
   pin_hash: string;
   is_active: boolean;
+  access_status?: AccessStatus;
+  bot_access_enabled?: boolean;
+  monthly_quota_limit?: number;
+  monthly_quota_used?: number;
+  daily_quota_limit?: number;
+  daily_quota_used?: number;
+  quota_reset_date?: string;
+  preferred_language?: PreferredLanguage;
+  persona_tone?: PersonaTone;
+  feature_flags?: UserFeatureFlags;
   created_at: string;
   updated_at: string;
+}
+
+export interface MagicLoginTokenRecord {
+  id: string;
+  token: string;
+  user_id: string;
+  phone: string;
+  expires_at: string;
+  used_at: string | null;
+  created_at: string;
 }
 
 export type PublicPortalUser = Omit<PortalUser, "pin_hash">;
@@ -745,10 +775,21 @@ export interface TimetableSlot {
 export interface FriendContactRecord {
   id: string;
   owner_id: string;
+  user_id?: string | null;
   name: string;
   phone: string;
   group: "FAMILY" | "FRIEND" | "TEAM" | "DRIVER" | "CLIENT";
   notes?: string | null;
+  access_status?: AccessStatus;
+  bot_access_enabled?: boolean;
+  monthly_quota_limit?: number;
+  monthly_quota_used?: number;
+  daily_quota_limit?: number;
+  daily_quota_used?: number;
+  quota_reset_date?: string;
+  preferred_language?: PreferredLanguage;
+  persona_tone?: PersonaTone;
+  feature_flags?: UserFeatureFlags;
   created_at: string;
 }
 

@@ -135,6 +135,14 @@ export async function isAllowlistedSender(phone: string): Promise<{ authorized: 
   try {
     const user = await findUserByPhone(clean);
     if (user && user.is_active) {
+      if (user.role === "USER") {
+        if (user.access_status && user.access_status !== "ACTIVE") {
+          return { authorized: false };
+        }
+        if (user.bot_access_enabled === false) {
+          return { authorized: false };
+        }
+      }
       const isDad = clean.endsWith("775220563");
       const isMom = clean.endsWith("774139621") || user.username === "mom" || user.full_name?.toLowerCase().includes("mom");
       return { authorized: true, user, isDad, isMom };

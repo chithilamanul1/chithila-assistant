@@ -60,6 +60,7 @@ export async function GET() {
     const canonPhone = rawPhone ? canonicalSriLankaNumber(rawPhone) || rawPhone : "";
     const ownerKeys = [...new Set([ownerId, canonPhone, rawPhone].filter(Boolean))];
 
+    const isFriendUser = user.role === "USER";
     const [
       reminderSets,
       memories,
@@ -75,17 +76,23 @@ export async function GET() {
       evoConfig,
     ] = await Promise.all([
       Promise.all(ownerKeys.map((k) => listUserReminders(k).catch(() => []))),
-      listAllMemories().catch(() => []),
+      isFriendUser
+        ? listAllMemories(ownerId, { strictOwner: true }).catch(() => [])
+        : listAllMemories().catch(() => []),
       Promise.all(ownerKeys.map((k) => listAllLists(k).catch(() => []))),
       Promise.all(ownerKeys.map((k) => listUserTasks(k).catch(() => []))),
       getUserOrCreateTaskBoard(ownerId),
-      listFamilyExpenses({ limit: 200 }).catch(() => []),
-      getFamilyExpenseMonthlySummary(),
-      Promise.all([...ownerKeys, "admin"].map((k) => listUserTimetables(k).catch(() => []))),
-      listPORequests({ includeDeleted: false }).catch(() => []),
-      listAirforcePasses(200).catch(() => []),
-      listTripHires("ALL", { includeDeleted: false }).catch(() => []),
-      getEvolutionConfig().catch(() => null),
+      isFriendUser
+        ? listFamilyExpenses({ ownerId, strictOwner: true, limit: 200 }).catch(() => [])
+        : listFamilyExpenses({ limit: 200 }).catch(() => []),
+      isFriendUser ? Promise.resolve(null) : getFamilyExpenseMonthlySummary(),
+      isFriendUser
+        ? Promise.all(ownerKeys.map((k) => listUserTimetables(k).catch(() => [])))
+        : Promise.all([...ownerKeys, "admin"].map((k) => listUserTimetables(k).catch(() => []))),
+      isFriendUser ? Promise.resolve([]) : listPORequests({ includeDeleted: false }).catch(() => []),
+      isFriendUser ? Promise.resolve([]) : listAirforcePasses(200).catch(() => []),
+      isFriendUser ? Promise.resolve([]) : listTripHires("ALL", { includeDeleted: false }).catch(() => []),
+      isFriendUser ? Promise.resolve(null) : getEvolutionConfig().catch(() => null),
     ]);
 
     const reminders = dedupeById(reminderSets.flat()).sort(
@@ -117,6 +124,12 @@ export async function GET() {
         username: user.username,
         phone: user.phone,
         role: user.role,
+        access_status: user.access_status ?? "ACTIVE",
+        bot_access_enabled: user.bot_access_enabled ?? true,
+        daily_quota_used: user.daily_quota_used ?? 0,
+        daily_quota_limit: user.daily_quota_limit ?? 25,
+        monthly_quota_used: user.monthly_quota_used ?? 0,
+        monthly_quota_limit: user.monthly_quota_limit ?? 100,
       },
       reminders,
       memories,

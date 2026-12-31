@@ -50,6 +50,16 @@ function verifyToken(token: string): SessionPayload | null {
   }
 }
 
+export function isAdminOrDispatch(user: PublicPortalUser | null | undefined): boolean {
+  if (!user) return false;
+  return user.role === "ADMIN" || user.role === "DRIVER" || user.role === "GPS_VIEWER";
+}
+
+export function isAdminUser(user: PublicPortalUser | null | undefined): boolean {
+  if (!user) return false;
+  return user.role === "ADMIN";
+}
+
 export async function authenticateUser(
   username: string,
   pin: string

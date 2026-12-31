@@ -482,16 +482,22 @@ export async function generateSinhalaTTS(
   );
   if (!spokenScript) return null;
 
-  // 2. For Sinhala (`si`): Google Translate TTS (tl=si) speaks EXACT verbatim Sinhala reliably
-  //    in <0.5s (~27KB MP3) without hallucinating unrelated words like chat-audio models do.
-  //    For English (`en`): OpenRouter streaming audio (`openai/gpt-audio-mini`, pcm16 -> WAV) gives
-  //    warm expressive speech, falling back to Google TTS MP3.
+  // 2. Primary expressive voice: Direct Google Gemini Flash TTS (if enabled with a valid key)
+  //    Supports configurable GEMINI_TTS_MODEL & GEMINI_TTS_VOICE env vars for cool natural accent.
+  if (getGoogleApiKey()) {
+    const geminiAudio = await synthesizeGeminiFlashTTS(spokenScript, lang);
+    if (geminiAudio) return geminiAudio;
+  }
+
+  // 3. For English (`en`): OpenRouter streaming audio (`openai/gpt-audio-mini`, pcm16 -> WAV) gives
+  //    warm expressive speech. For Sinhala (`si`), we fall back to Google Translate TTS (tl=si)
+  //    which speaks exact verbatim Sinhala reliably without hallucinating words.
   if (lang === "en") {
     const openRouterAudio = await synthesizeOpenRouterTTS(spokenScript, "en");
     if (openRouterAudio) return openRouterAudio;
   }
 
-  // 3. Optional Direct Google Cloud / Gemini TTS (only if explicitly enabled with a working key)
+  // 4. Optional Direct Google Cloud TTS fallback (only if explicitly enabled with a working key)
   if (getGoogleApiKey()) {
     const cloudAudio = await synthesizeGoogleCloudTTS(spokenScript, lang);
     if (cloudAudio) return cloudAudio;
