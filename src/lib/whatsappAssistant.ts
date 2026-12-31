@@ -777,12 +777,45 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       let vehicleNo = p.vehicleNumber?.trim() || "";
       const visitDate = parseRelativeDate(p.visitDate || "today");
 
+      // Regex fallbacks if AI missed any parameter from raw text
+      if (!driverNic) {
+        const nicM = text.match(/\b([0-9]{9}[vVxX]|[0-9]{12})\b/);
+        if (nicM) driverNic = nicM[1].toUpperCase();
+      }
+      if (!driverPhone) {
+        const phM = text.match(/\b(07\d{8}|947\d{8}|\+947\d{8})\b/);
+        if (phM) driverPhone = phM[1];
+      }
+      if (!vehicleNo) {
+        const vehExplicit = text.match(/(?:from\s+lorry|lorry|vehicle|truck|wahane)\s*[:=\-]?\s*([a-zA-Z0-9\s\-]+?)(?:,|\n|\.|\bfor\b|\bdate\b|\btoday\b|\bheta\b|$)/i);
+        const vehDigitsM = (vehExplicit ? vehExplicit[1] : text).match(/\b(?:wp\s*)?(?:[a-z]{1,3}\s*[-]?\s*)?(\d{4})\b/i);
+        if (vehDigitsM) {
+          vehicleNo = `WP PP - ${vehDigitsM[1]}`;
+        }
+      }
+      if (!driverName) {
+        const nameM =
+          text.match(/(?:pass\s+(?:for|to)|send\s+(?:a\s+)?pass\s+for|make\s+(?:a\s+)?pass\s+for)\s+([a-zA-Z\.\s]{2,20})(?:\s+from|\s+lorry|\s+vehicle|,|\.|\n|$)/i) ||
+          text.match(/([a-zA-Z\.\s]{2,20})\s+(?:ta|ge)\s+pass/i);
+        if (nameM && !nameM[1].toLowerCase().includes("ekak") && !nameM[1].toLowerCase().includes("pass")) {
+          driverName = nameM[1].trim();
+        }
+      }
+
+      // Format vehicle nicely (e.g. 4239 -> WP PP - 4239)
+      if (vehicleNo && !vehicleNo.toUpperCase().startsWith("WP")) {
+        const dMatch = vehicleNo.match(/\b(\d{4})\b/);
+        if (dMatch) vehicleNo = `WP PP - ${dMatch[1]}`;
+      }
+
       // 1. Check Driver Memory profile (airforce_driver_profiles)
       if (driverName) {
         const savedProfile = await findAirforceDriverProfile(driverName);
         if (savedProfile) {
           if (!driverNic) driverNic = savedProfile.driver_id_card;
           if (!driverPhone && savedProfile.driver_phone) driverPhone = savedProfile.driver_phone;
+
+          // If the user specified a vehicle in THIS message, respect it and update saved profile default!
           if (vehicleNo && savedProfile.id) {
             upsertAirforceDriverProfile({
               driver_name: savedProfile.driver_name || driverName,
@@ -794,7 +827,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
           } else if (!vehicleNo && savedProfile.default_vehicle) {
             vehicleNo = savedProfile.default_vehicle;
           }
-          if (savedProfile.driver_name && savedProfile.driver_name.length > driverName.length) {
+          if (savedProfile.driver_name && savedProfile.driver_name.length > driverName.length && !driverName.includes(" ")) {
             driverName = savedProfile.driver_name;
           }
         }
@@ -858,10 +891,45 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     // A2. Save Driver Profile into Memory
     if (aiResult.action === "SAVE_DRIVER") {
       const p = aiResult.params;
-      const driverName = p.driverName || p.nickname || "Driver";
-      const nic = p.driverNic || "";
-      const phone = p.driverPhone || null;
+      let driverName = p.driverName || p.nickname || "";
+      let nic = p.driverNic || "";
+      let phone = p.driverPhone || null;
       let vehicle = p.defaultVehicle || p.vehicleNumber || null;
+
+      // Regex fallbacks if AI missed any driver field
+      if (!nic) {
+        const nicM = text.match(/\b([0-9]{9}[vVxX]|[0-9]{12})\b/);
+        if (nicM) nic = nicM[1].toUpperCase();
+      }
+      if (!phone) {
+        const phM = text.match(/\b(07\d{8}|947\d{8}|\+947\d{8})\b/);
+        if (phM) phone = phM[1];
+      }
+      if (!vehicle) {
+        const vehM = text.match(/(?:lorry|vehicle|truck|wahane)\s*[:=\-]?\s*([0-9]{4}|[a-zA-Z0-9\s\-]{4,15})/i) ||
+                     text.match(/\b(?:wp\s*)?(?:[a-z]{1,3}\s*[-]?\s*)?(\d{4})\b/i);
+        if (vehM) {
+          const digits = (vehM[1].match(/\d{4}/) || [vehM[1]])[0];
+          vehicle = `WP PP - ${digits}`;
+        }
+      }
+      if (!driverName) {
+        const nameM = text.match(/(?:driver|nama|name|save)\s*[:=\-]?\s*([a-zA-Z\.\s]{2,20})(?:,|\n|\.|\bnic\b|\bphone\b|\blorry\b|$)/i);
+        if (nameM) {
+          driverName = nameM[1].trim();
+        } else {
+          const words = text
+            .split(/[\s,:\-]+/)
+            .filter(
+              (w) =>
+                /^[a-zA-Z]{3,15}$/.test(w) &&
+                !["save", "driver", "phone", "lorry", "vehicle", "details", "wisthara", "nic", "karanna", "kenek", "aluth", "danna"].includes(w.toLowerCase())
+            );
+          if (words.length > 0) driverName = words[0];
+        }
+      }
+      if (!driverName) driverName = "Driver";
+
       if (vehicle && !vehicle.toUpperCase().startsWith("WP")) {
         const dMatch = vehicle.match(/\b(\d{4})\b/);
         if (dMatch) vehicle = `WP PP - ${dMatch[1]}`;
@@ -869,7 +937,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       const nickname = p.nickname || driverName.split(/\s+/)[0] || driverName;
 
       if (!nic) {
-        const askNic = `⚠️ Driver *${driverName}* ගේ NIC (හැඳුනුම්පත් අංකය) එක සඳහන් කරන්න. (උදා: _${driverName} NIC 199012345678 phone 0712345678 lorry 8993_)`;
+        const askNic = `⚠️ Driver *${driverName}* ගේ NIC (හැඳුනුම්පත් අංකය) එක සඳහන් කරන්න. (උදා: _Save driver ${driverName}: NIC 199012345678, phone 0716021133, lorry 8993_)`;
         await sendEvolutionWhatsApp({ to: senderNumber, message: askNic });
         return { handled: true, replyText: askNic };
       }
@@ -902,13 +970,31 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       return { handled: true, replyText: reply };
     }
 
-    // A3. Seranex Project Proposal via AI
+    // A3. Seranex / CellX Project Proposal via AI
     if (aiResult.action === "SERANEX_PROPOSAL") {
       const p = aiResult.params;
-      const clientName = p.clientName || p.customer || "Valued Client";
-      const projectTitle = p.projectTitle || "Digital Solution Platform & AI Integration";
+      let clientName = p.clientName || p.customer || "";
+      let projectTitle = p.projectTitle || "";
+      let totalAmount = p.totalLkr || 0;
+
+      // Fallback extraction from raw text
+      if (!totalAmount) {
+        const amtM = text.match(/(?:rs\.?|lkr|price|amount|total|fee)?\s*[:=\-]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2})?|[0-9]{4,8})\s*(?:rs\.?|lkr)?/i);
+        if (amtM) totalAmount = parseFloat(amtM[1].replace(/,/g, "")) || 0;
+      }
+      if (!clientName) {
+        const clientM = text.match(/(?:client|customer|company|to|for)\s*[:=\-]?\s*([a-zA-Z0-9\s\.\&]+?)(?:,|\n|\.|\bproject\b|\bamount\b|\brs\b|\blkr\b|$)/i);
+        if (clientM) clientName = clientM[1].trim();
+      }
+      if (!projectTitle) {
+        const projM = text.match(/(?:project|title)\s*[:=\-]?\s*([a-zA-Z0-9\s\.\&]+?)(?:,|\n|\.|\bprice\b|\bamount\b|\bclient\b|\btotal\b|$)/i);
+        if (projM) projectTitle = projM[1].trim();
+      }
+
+      clientName = clientName || "Valued Client";
+      projectTitle = projectTitle || "Digital Solution Platform & AI Integration";
+      totalAmount = totalAmount || 75000;
       const projectGoal = p.projectGoal || `Custom software & digital engineering solution tailored for ${clientName}.`;
-      const totalAmount = p.totalLkr || 75000;
 
       const priceBreakdown =
         p.itemsList && p.itemsList.length > 0
@@ -990,12 +1076,26 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       return { handled: true, replyText: reply, sentMedia: true };
     }
 
-    // A4. Seranex Receipt via AI
+    // A4. Seranex / CellX Receipt via AI
     if (aiResult.action === "SERANEX_RECEIPT") {
       const p = aiResult.params;
-      const clientName = p.clientName || p.customer || "Valued Client";
-      const totalAmount = p.totalLkr || 50000;
-      const projectTitle = p.projectTitle || "Digital Software & Cloud Solution";
+      let clientName = p.clientName || p.customer || "";
+      let totalAmount = p.totalLkr || 0;
+      let projectTitle = p.projectTitle || "";
+
+      // Fallback extraction from raw text
+      if (!totalAmount) {
+        const amtM = text.match(/(?:rs\.?|lkr|price|amount|total|fee)?\s*[:=\-]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2})?|[0-9]{4,8})\s*(?:rs\.?|lkr)?/i);
+        if (amtM) totalAmount = parseFloat(amtM[1].replace(/,/g, "")) || 0;
+      }
+      if (!clientName) {
+        const clientM = text.match(/(?:client|customer|company|to|from|for)\s*[:=\-]?\s*([a-zA-Z0-9\s\.\&]+?)(?:,|\n|\.|\bproject\b|\bamount\b|\brs\b|\blkr\b|$)/i);
+        if (clientM) clientName = clientM[1].trim();
+      }
+
+      clientName = clientName || "Valued Client";
+      totalAmount = totalAmount || 50000;
+      projectTitle = projectTitle || "Digital Software & Cloud Solution";
 
       const receiptResult = await generateSeranexReceiptPdf({
         clientName,
@@ -1028,13 +1128,29 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       return { handled: true, replyText: reply, sentMedia: true };
     }
 
-    // A5. Seranex IT Invoice via AI
+    // A5. Seranex / CellX IT Invoice via AI
     if (aiResult.action === "SERANEX_INVOICE") {
       const p = aiResult.params;
-      const clientName = p.clientName || p.customer || "Valued Client";
-      const clientCompany = p.clientCompany || clientName;
-      const totalAmount = p.totalLkr || 75000;
+      let clientName = p.clientName || p.customer || "";
+      let clientCompany = p.clientCompany || clientName;
+      let totalAmount = p.totalLkr || 0;
+      let projectTitle = p.projectTitle || "";
       const currency = (p.currency as "LKR" | "USD") || "LKR";
+
+      // Fallback extraction from raw text
+      if (!totalAmount) {
+        const amtM = text.match(/(?:rs\.?|lkr|price|amount|total|fee)?\s*[:=\-]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2})?|[0-9]{4,8})\s*(?:rs\.?|lkr)?/i);
+        if (amtM) totalAmount = parseFloat(amtM[1].replace(/,/g, "")) || 0;
+      }
+      if (!clientName) {
+        const clientM = text.match(/(?:client|customer|company|to|for)\s*[:=\-]?\s*([a-zA-Z0-9\s\.\&]+?)(?:,|\n|\.|\bproject\b|\bamount\b|\brs\b|\blkr\b|$)/i);
+        if (clientM) clientName = clientM[1].trim();
+      }
+
+      clientName = clientName || "Valued Client";
+      clientCompany = clientCompany || clientName;
+      totalAmount = totalAmount || 75000;
+      projectTitle = projectTitle || "AI Platform Engineering & Cloud Integration";
 
       const items =
         p.itemsList && p.itemsList.length > 0
@@ -1046,7 +1162,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
             }))
           : [
               {
-                description: p.projectTitle || "AI Platform Engineering & Cloud Integration",
+                description: projectTitle,
                 quantity: 1,
                 unitPrice: totalAmount,
                 amount: totalAmount,
@@ -1086,12 +1202,43 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     // A6. Chithila Direct Transport Hire Invoice via AI
     if (aiResult.action === "CHITHILA_INVOICE") {
       const p = aiResult.params;
-      const customerName = p.customer || p.clientName || "MAS Holdings";
-      const vehicleNo = p.vehicleNumber || "WP PP - 8993";
-      const vehicleType = p.vehicleType || "Container 40 ft";
-      const startingPoint = p.startingPoint || "BIA";
-      const destination = p.destination || "Biyagama";
-      const totalAmount = p.totalLkr || 45000;
+      let customerName = p.customer || p.clientName || "";
+      let vehicleNo = p.vehicleNumber || "";
+      let vehicleType = p.vehicleType || "Container 40 ft";
+      let startingPoint = p.startingPoint || "";
+      let destination = p.destination || "";
+      let totalAmount = p.totalLkr || 0;
+
+      // Fallback extraction from raw text
+      if (!totalAmount) {
+        const amtM = text.match(/(?:rs\.?|lkr|price|amount|total|fee)?\s*[:=\-]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2})?|[0-9]{4,8})\s*(?:rs\.?|lkr)?/i);
+        if (amtM) totalAmount = parseFloat(amtM[1].replace(/,/g, "")) || 0;
+      }
+      if (!customerName) {
+        const custM = text.match(/(?:customer|client|company|to|for)\s*[:=\-]?\s*([a-zA-Z0-9\s\.\&]+?)(?:,|\n|\.|\blorry\b|\bvehicle\b|\bamount\b|\brs\b|\blkr\b|$)/i);
+        if (custM) customerName = custM[1].trim();
+      }
+      if (!vehicleNo) {
+        const vehM = text.match(/(?:lorry|vehicle|truck)\s*[:=\-]?\s*([0-9]{4}|[a-zA-Z0-9\s\-]{4,15})/i) ||
+                     text.match(/\b(?:wp\s*)?(?:[a-z]{1,3}\s*[-]?\s*)?(\d{4})\b/i);
+        if (vehM) {
+          const digits = (vehM[1].match(/\d{4}/) || [vehM[1]])[0];
+          vehicleNo = `WP PP - ${digits}`;
+        }
+      }
+      if (!startingPoint || !destination) {
+        const routeM = text.match(/([a-zA-Z\s]+)\s*(?:to|->|➔|idala|sitaw)\s*([a-zA-Z\s]+)/i);
+        if (routeM) {
+          if (!startingPoint) startingPoint = routeM[1].trim();
+          if (!destination) destination = routeM[2].trim();
+        }
+      }
+
+      customerName = customerName || "MAS Holdings";
+      vehicleNo = vehicleNo || "WP PP - 8993";
+      startingPoint = startingPoint || "BIA";
+      destination = destination || "Biyagama";
+      totalAmount = totalAmount || 45000;
 
       const chithilaInvResult = await generateChithilaTransportInvoicePdf({
         customerName,
@@ -1772,8 +1919,9 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     return { handled: true, replyText: confirmPrompt };
   }
 
-  // 7.5 Check for Seranex Project Proposal Intent
+  // 7.5 Check for Seranex / CellX Project Proposal Intent
   const isProposalIntent =
+    (lower.includes("proposal") || lower.includes("quotation") || lower.includes("quote") || lower.includes("cellx") || lower.includes("seranex")) &&
     (lower.includes("proposal") || lower.includes("quotation") || lower.includes("quote")) &&
     !lower.includes("po ") &&
     !lower.includes("purchase order");
@@ -1872,8 +2020,8 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     return { handled: true, replyText: reply, sentMedia: true };
   }
 
-  // 7.6 Check for Seranex Official Receipt Intent
-  const isReceiptIntent = lower.includes("receipt") || lower.includes("resit");
+  // 7.6 Check for Seranex / CellX Official Receipt Intent
+  const isReceiptIntent = lower.includes("receipt") || lower.includes("resit") || lower.includes("recipt");
   if (isReceiptIntent) {
     const clientMatch = text.match(/(?:client|customer|to|from|for)\s*[:=\-]?\s*([a-zA-Z0-9\s\.\&]+?)(?:,|\n|\.|\bamount\b|\bprice\b|\bfor\b|$)/i);
     const amountMatch =
@@ -1923,10 +2071,15 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     return { handled: true, replyText: reply, sentMedia: true };
   }
 
-  // 7.7 Check for Seranex IT Invoice Intent
+  // 7.7 Check for Seranex / CellX IT Invoice Intent
   const isSeranexInvoice =
     lower.includes("invoice") &&
     (lower.includes("seranex") ||
+      lower.includes("cellx") ||
+      lower.includes("ceylex") ||
+      lower.includes("cellex") ||
+      lower.includes("selanex") ||
+      lower.includes("serenex") ||
       lower.includes("software") ||
       lower.includes("it ") ||
       lower.includes("web") ||

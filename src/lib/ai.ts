@@ -419,30 +419,40 @@ CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
   Provide a warm, friendly, Sinhala/Singlish response as a close buddy (Memorae-style) in "replyText". NEVER return a robotic menu!
 
 - For "SAVE_DRIVER":
-  Triggered when the user registers or saves driver details (NIC, phone, vehicle, name, nickname) for future automatic recall.
+  Triggered when the user registers or saves driver details (NIC, phone, vehicle, name, nickname) for future automatic recall in Air Force passes.
+  Handles English, Sinhala Unicode, and Singlish.
   Examples:
   - "Dinesh ge details: NIC 199234567890, phone 0712345678, lorry 8993"
   - "driver save karanna Dinesh, 921456789V, 0711122334, lorry 8993"
   - "aluth driver kenek Dinesh nic 199012345678 lorry 8993"
-  - "save driver Dinesh 870920326V 0775220563"
+  - "save driver Dinesh 870920326V 0775220563 lorry 4239"
   - "Dinesh ge wisthara save karanna"
-  Extract driverName, nickname, driverNic, driverPhone, defaultVehicle.
+  - "දිනේෂ් ඩ්‍රයිවර් විස්තර nic 199012345678 ලොරි 8993"
+  Extract:
+  - driverName / nickname: Clean English/Romanized TitleCase (e.g. "Dinesh", "Bandara", "Sarath").
+  - driverNic: 10-character or 12-digit NIC.
+  - driverPhone: 10-digit mobile number.
+  - defaultVehicle: e.g. "WP PP - 8993" or "WP PP - 4239" or 4-digit lorry number.
 
 - For "CREATE_PASS":
-  Triggered when the user asks for a day pass, airforce pass, BIA pass, or security pass.
+  Triggered when the user asks for a day pass, airforce pass, BIA pass, or cargo village security pass.
+  Handles English, Sinhala Unicode ("එයාර් ෆෝස් පාස්", "දිනේෂ්ට පාස් එකක් දාන්න"), and Singlish.
   Examples:
   - "make a pass for dinesh"
   - "send a pass for dinesh from lorry 8993"
-  - "Pass for Dinesh, lorry 8993 tomorrow"
-  - "Dinesh ta pass ekak danna heta"
-  - "airforce pass ekak hadanna bmk bandara ,2090201088285v .0775220563 , today"
   - "send a pass for dinesh from lorry 4239"
-  CRITICAL:
-  - Extract driverName EXACTLY as specified by user (e.g. "Dinesh", "Bandara", "Sarath"). NEVER replace with dummy names or initials like "B. M. D. K. Bandara" unless explicitly spoken!
+  - "Send a pass for Dinesh from Lorry 4239"
+  - "Pass for Dinesh, lorry 8993 tomorrow"
+  - "Pass for Dinesh from lorry 4239"
+  - "Dinesh ta pass ekak danna heta lorry 4239"
+  - "airforce pass ekak hadanna bmk bandara ,2090201088285v .0775220563 , today"
+  - "දිනේෂ්ට පාස් එකක් හදන්න ලොරි 4239"
+  CRITICAL EXTRACTION RULES:
+  - Extract driverName EXACTLY as specified (e.g. "Dinesh", "Bandara", "Sarath"). NEVER replace with dummy names or initials like "B. M. D. K. Bandara"!
+  - If user mentions a lorry/vehicle (e.g. "from lorry 4239", "lorry 8993", "4239", "8993", "WP PP - 4239"), ALWAYS extract vehicleNumber as "WP PP - <4-digits>".
   - If user mentions NIC/ID (e.g. "199012345678", "2090201088285v"), extract driverNic. If omitted, set to null (it will be auto-loaded from driver profile memory).
-  - If user mentions phone, extract driverPhone. If omitted, set to null.
-  - If user mentions lorry/vehicle (e.g. "from lorry 8993", "lorry 4239", "WP PP - 8993"), extract vehicleNumber. If omitted, set to null (it will be auto-loaded from driver profile memory).
-  - visitDate: "today" or "tomorrow" or specific date string.
+  - If user mentions phone, extract driverPhone. If omitted, set to null (it will be auto-loaded from driver profile memory).
+  - visitDate: "today", "tomorrow", or specific date string.
 
 - For "ADD_PO":
   Triggered ONLY when the user explicitly asks to add or register a new transport Purchase Order (PO) to the logistics fleet dashboard.
@@ -450,42 +460,62 @@ CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
   CRITICAL: Do NOT use "ADD_PO" for project proposals, quotations, IT invoices, or receipts!
 
 - For "SERANEX_PROPOSAL":
-  Triggered when user asks to create or generate a project proposal, quotation, scope document, or pricing plan for Seranex / SereneX or any software/digital project.
-  Handles "seranex", "serenex", "sereneX", "serenx", "proposal", "quotation", "quote".
+  Triggered when user asks to create or generate a project proposal, quotation, scope document, or pricing plan for Seranex Digital Agency (also known as "CellX", "cellx", "ceylex", "cellex", "selanex", "seranex", "serenex", "sereneX", "serenx", "srx") or any digital/software/AI project.
   Examples:
+  - "CellX eke project proposal ekak hadanna"
+  - "cellx proposal for Welcome Ceylon Tours 150000"
   - "sereneX eke project proposal ekak hadanna"
   - "create a project proposal for a customer with specific pricing details"
   - "Seranex proposal ekak hadanna client: MAS Holdings, project: AI Chatbot, price: 150000"
   - "proposal for ABC logistics website 120,000 LKR"
   - "project proposal for Apex Soft 200,000"
-  - "quotation ekak hadanna SereneX"
-  Extract clientName, projectTitle, projectGoal, totalLkr, itemsList.
+  - "quotation ekak hadanna CellX"
+  CRITICAL EXTRACTION RULES:
+  - Extract clientName: client or company name (e.g. "Welcome Ceylon Tours", "Apex Soft", "ABC Logistics"). NEVER default to "Valued Client" if any client is mentioned!
+  - Extract projectTitle: title or service description (e.g. "AI Chatbot Platform", "Tourism Web Portal").
+  - Extract totalLkr: exact numeric amount in LKR (e.g. 150000, 120000, 200000).
+  - Extract itemsList if individual pricing items are mentioned.
 
 - For "SERANEX_RECEIPT":
-  Triggered when user asks for a payment receipt for Seranex / SereneX or any digital software project.
-  Handles "seranex", "serenex", "sereneX", "receipt", "resit".
+  Triggered when user asks for a payment receipt for Seranex / CellX ("CellX", "cellx", "ceylex", "cellex", "selanex", "seranex", "serenex", "sereneX", "srx") or any software/digital client payment.
   Examples:
+  - "CellX eke receipt ekak danna"
+  - "cellx receipt Apex Soft 50000"
   - "sereneX eke receipt ekak danna"
   - "Seranex receipt ekak hadanna client: Apex Soft, amount: 50,000"
   - "receipt for MAS 75000"
-  - "resit ekak hadanna"
+  - "resit ekak hadanna client ABC 60000"
   - "official receipt for client Apex Soft"
-  Extract clientName, projectTitle, totalLkr.
+  CRITICAL EXTRACTION RULES:
+  - Extract clientName: client or company name (e.g. "Apex Soft", "MAS", "ABC").
+  - Extract totalLkr: exact numeric amount (e.g. 50000, 75000, 60000).
+  - Extract projectTitle: what the payment was for.
 
 - For "SERANEX_INVOICE":
-  Triggered when user asks for an IT / digital software invoice for Seranex / SereneX.
-  Handles "seranex", "serenex", "sereneX", "software invoice", "IT invoice".
+  Triggered when user asks for an IT / digital software invoice for Seranex / CellX ("CellX", "cellx", "ceylex", "cellex", "selanex", "seranex", "serenex", "sereneX", "srx").
   Examples:
+  - "CellX invoice ekak hadanna"
+  - "cellx invoice client Apex Soft amount 80000"
   - "sereneX invoice ekak hadanna"
   - "Seranex invoice client: Apex Soft, amount: 80,000"
   - "IT invoice for Seranex client MAS 120000"
   - "invoice for software development 95000"
-  Extract clientName, clientCompany, clientEmail, totalLkr, currency, itemsList.
+  CRITICAL EXTRACTION RULES:
+  - Extract clientName: client or company name.
+  - Extract totalLkr: exact numeric amount.
+  - Extract projectTitle / description.
 
 - For "CHITHILA_INVOICE":
   Triggered when user asks for a direct transport hire invoice for Chithila Transport.
-  Examples: "Chithila invoice ekak hadanna, customer: MAS Holdings, vehicle: WP PP-8993, route: BIA to Biyagama, amount: 45000", "transport invoice MAS 45000 BIA to Katunayake".
-  Extract customer (or clientName), vehicleNumber, vehicleType, startingPoint, destination, totalLkr, driverName.
+  Examples:
+  - "Chithila invoice ekak hadanna, customer: MAS Holdings, vehicle: WP PP-8993, route: BIA to Biyagama, amount: 45000"
+  - "transport invoice MAS 45000 BIA to Katunayake"
+  - "invoice ekak hadanna Hayleys Free Zone lorry 4239 amount 65000 from Colombo to Seeduwa"
+  CRITICAL EXTRACTION RULES:
+  - Extract customer (or clientName): exact customer name. NEVER default to "MAS Holdings" if another customer is given!
+  - Extract vehicleNumber: e.g. "WP PP - 4239", "WP PP - 8993", or 4-digit lorry number.
+  - Extract startingPoint and destination (e.g. "Colombo", "Seeduwa", "BIA", "Biyagama").
+  - Extract totalLkr: exact numeric amount in LKR.
 
 - For "CALENDAR_SCHEDULE":
   Triggered when user wants to schedule an event, meeting, or appointment.
