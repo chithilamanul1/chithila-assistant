@@ -381,11 +381,9 @@ async function synthesizeOpenRouterTTS(
 
   // Ignore non-audio-output override models like gemini-3.8-flash that return HTTP 404 on OpenRouter
   const envAudioModel = process.env.OPENROUTER_AUDIO_MODEL?.trim();
-  const safeEnvModel =
-    envAudioModel && !envAudioModel.includes("gemini-3.8-flash") ? envAudioModel : undefined;
-
   const audioChatModels = [
-    safeEnvModel,
+    envAudioModel,
+    "google/gemini-3.8-flash",
     "openai/gpt-audio-mini",
     "openai/gpt-audio",
   ].filter((m): m is string => Boolean(m));
