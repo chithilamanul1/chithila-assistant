@@ -35,6 +35,11 @@ import {
   advanceTransportRefIfUsed,
   formatTransportRef,
   doesTransportRefMatch,
+  getAmmiDefaultTimetable,
+  getChithilaDefaultTimetable,
+  formatTimetableForWhatsApp,
+  listUserTimetables,
+  saveUserTimetable,
 } from "./db";
 import { generateAirForcePassPdf } from "./airforcePassPdf";
 import { sendAirforcePassEmail } from "./airforceEmail";
@@ -825,7 +830,11 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       /\b(?:type\s*karala|text\s*message|type\s*karapu)\b/i.test(text) ||
       /voice\s*message\s*epa/i.test(text) ||
       /වොයිස්.*එපා/i.test(text) ||
-      /ටයිප්.*එවන්න/i.test(text);
+      /ටයිප්.*එවන්න/i.test(text) ||
+      /peen[nd]a|පේන්න/i.test(text) ||
+      messageText.includes("කාලසටහන") ||
+      messageText.includes("Timetable") ||
+      messageText.includes("දින චර්යාව");
 
     if (!isExplicitlyNoVoice && (msg.isVoiceNote || /\b(?:voice|audio|katha|sound)\b/i.test(text))) {
       generateSinhalaTTS(messageText)
@@ -969,6 +978,40 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
         await sendAssistantReply(reply);
         return { handled: true, replyText: reply, sentMedia: true };
       }
+    }
+  }
+
+  // -------------------------------------------------------------
+  // FAST-PATH 3C: Timetable / Daily Routine Inquiries & Triggers
+  // e.g. "ko timetable eka", "mata peenna timetable eka ewannako", "timetable ekak hadala denna",
+  // "mage wada", "මගේ වැඩ", "කාලසටහන", "Mama me gedara amma. Mata timetable ekak hadaganna ona...",
+  // "sanduda indan sikurada wenakan hadala denna"
+  // -------------------------------------------------------------
+  const isAmmaContext =
+    isMomSender ||
+    /amma|අම්මා|gedara\s*amma|මම\s*මේ\s*ගෙදර\s*අම්මා|interval|redi\s*hodanna|washing\s*machine|mahanna|uyaganna/i.test(text);
+
+  const isTimetableQuery =
+    /(?:ko\s*(?:ithin\s*)?(?:mata\s*)?(?:peen[nd]a\s*)?.*(?:time\s*table|timetable)|(?:time\s*table|timetable)\s*(?:ekak\s*)?(?:widihata|widiyata)|peen[nd]a\s*(?:time\s*table|timetable)|school\s*timetable)/i.test(lower) ||
+    ((/timetable|time\s*table|schedule|routine|කාලසටහන/i.test(lower)) && (/hadanna|hadala|ona|ewanna|evanna|peenna|pennanna|ko|denna|balanna|බලන්න|හදන්න|දෙන්න|එවන්න|view|show|send/i.test(lower))) ||
+    lower === "mage wada" ||
+    lower === "මගේ වැඩ" ||
+    /මම\s*මේ\s*ගෙදර\s*අම්මා/i.test(text) ||
+    /mama\s*me\s*gedara\s*amma/i.test(lower);
+
+  if (isTimetableQuery) {
+    if (isAmmaContext) {
+      const ammiTimetable = getAmmiDefaultTimetable("admin");
+      await saveUserTimetable(ammiTimetable).catch(() => {});
+      const reply = formatTimetableForWhatsApp(ammiTimetable);
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply };
+    } else {
+      const chithilaTimetable = getChithilaDefaultTimetable("admin");
+      await saveUserTimetable(chithilaTimetable).catch(() => {});
+      const reply = formatTimetableForWhatsApp(chithilaTimetable);
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply };
     }
   }
 
@@ -2171,9 +2214,16 @@ Return ONLY valid JSON matching this schema:
       return { handled: true, replyText: unpaidReply };
     }
 
-    if (aiResult.action === "TIMETABLE_GENERATE" && aiResult.params.replyText) {
-      await sendAssistantReply(aiResult.params.replyText);
-      return { handled: true, replyText: aiResult.params.replyText };
+    if (aiResult.action === "TIMETABLE_GENERATE") {
+      let reply = aiResult.params?.replyText;
+      if (!reply || reply.length < 50 || reply.includes("Mata timetable eka hadala denna puluwan machan")) {
+        const isAmma = isMomSender || /amma|අම්මා|gedara\s*amma|interval|redi|washing/i.test(text);
+        const tt = isAmma ? getAmmiDefaultTimetable("admin") : getChithilaDefaultTimetable("admin");
+        await saveUserTimetable(tt).catch(() => {});
+        reply = formatTimetableForWhatsApp(tt);
+      }
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply };
     }
 
     if (aiResult.action === "CONVERSATIONAL_REPLY" && aiResult.params.replyText) {
@@ -3177,11 +3227,11 @@ export function generateFriendlyAssistantResponse(text: string, senderName?: str
   }
 
   // Direct Timetable / Routine query
-  if (/timetable|time\s*table|schedule|කාලසටහන|routine/i.test(lower)) {
-    if (isMom) {
-      return `අම්මේ, මම අම්මාගේ දෛනික වැඩ සහ වෙලාවල් වලට අනුව පිළිවෙලට කාලසටහනක් (Time Table) සකස් කරලා දෙන්නම්. අම්මාගේ වැඩ පිළිවෙල මට එවන්න, මම පැහැදිලි ලස්සන කාලසටහනක් හදලා එවන්නම්! ❤️`;
+  if (/timetable|time\s*table|schedule|කාලසටහන|routine|mage\s*wada|මගේ\s*වැඩ/i.test(lower)) {
+    if (isMom || /amma|අම්මා|gedara\s*amma|interval|redi|washing/i.test(lower)) {
+      return formatTimetableForWhatsApp(getAmmiDefaultTimetable("admin"));
     }
-    return `Mata timetable eka hadala denna puluwan machan! Oya karanna thiyena wada tika saha welawal kiyanna, mama schedule ekak hadala ewannam. 📅`;
+    return formatTimetableForWhatsApp(getChithilaDefaultTimetable("admin"));
   }
 
   // 2. Greetings & Casual affirmation
@@ -3231,9 +3281,10 @@ export function generateFriendlyAssistantResponse(text: string, senderName?: str
     return `එළකිරි මචං! මට තේරුණා. මේ ගැන මම reminder එකක් දාලා තියන්නද, නැත්නම් note එකක් විදියට save කරන්නද? මොකක්ද මම කරන්න ඕනෙ කියලා කියන්න. 😊`;
   }
 
-  // 6. Natural Singlish default
-  if (isMom) {
-    return `Amme, oya kiyapu eka mata tharuna. Me sambandawa mama Ammata reminder ekak daala thiyannada, nathnam wena monawahari karala dennada? Kiyanna Amme. 😊`;
+  // 6. Natural Singlish / Sinhala default
+  const hasAmmaKeywords = isMom || /amma|අම්මා|gedara\s*amma|මම\s*මේ\s*ගෙදර\s*අම්මා|interval|redi\s*hodanna|washing\s*machine/i.test(lower);
+  if (hasAmmaKeywords) {
+    return `අම්මේ, අම්මා කියපු විස්තර මට හොඳට තේරුණා. මම අම්මාගේ දෛනික වැඩ වලට අනුව සකස් කළ කාලසටහන (Daily Routine Timetable) මෙන්න:\n\n${formatTimetableForWhatsApp(getAmmiDefaultTimetable("admin"))}`;
   }
   return `Elakiri machan! Oya kiyapu eka mata tharuna. Me sambandawa mama reminder ekak daala thiyanna da, nathnam note ekak save karannada? Mokakda mama karanna one kiyala kiyanna. 👍`;
 }

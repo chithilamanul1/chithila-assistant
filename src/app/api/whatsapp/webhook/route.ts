@@ -106,7 +106,16 @@ export async function POST(request: Request) {
       data.messageType === "pttMessage"
     );
 
-    if (isAudio && !incomingText.trim()) {
+    const isAudioPlaceholder =
+      !incomingText.trim() ||
+      incomingText.trim() === "[Audio]" ||
+      incomingText.trim() === "[Voice Note]" ||
+      incomingText.trim().toLowerCase() === "audio" ||
+      incomingText.trim().toLowerCase() === "voice message" ||
+      incomingText.trim().toLowerCase() === "audiomessage" ||
+      incomingText.trim().toLowerCase() === "pttmessage";
+
+    if (isAudio && isAudioPlaceholder) {
       console.log(`[VOICE MESSAGE DETECTED] From ${senderPhone}, downloading audio for transcription...`);
       const media = await downloadEvolutionMediaBase64(data);
       if (media && media.base64) {
