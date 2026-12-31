@@ -13,7 +13,7 @@ export function setTheme(next: Theme) {
 }
 
 export function useTheme() {
-  return useSyncExternalStore(subscribe, () => theme)
+  return useSyncExternalStore(subscribe, () => theme, () => 'dark' as Theme)
 }
 
 function subscribe(notify: () => void) {
