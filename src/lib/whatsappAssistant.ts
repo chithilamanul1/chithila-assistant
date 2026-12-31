@@ -2290,8 +2290,15 @@ Return ONLY valid JSON matching this schema:
     }
   }
 
-  // If AI explicitly classified as UNKNOWN (noise, casual ack, unwanted message), stay SILENT!
-  if (aiResult && aiResult.action === "UNKNOWN") {
+  // If AI explicitly classified as UNKNOWN, still check explicit expense reset/delete fast-paths
+  // before staying SILENT so critical commands never get dropped!
+  const isClearOrDeleteExpenseFastCheck =
+    /(?:clear|wipe|reset|delete|remove|undo|cancel)\s+(?:all\s+|every\s+|last\s+|that\s+|the\s+|my\s+|test\s+)?(?:expenses?|viyadam|wiyadam|bills?)/i.test(text) ||
+    /(?:okkoma|okkomma|siyalla)\s*(?:viyadam|wiyadam|expenses?|bills?)/i.test(text) ||
+    /(?:වියදම්|වියදම).*(?:මකන්න|අයින්|clear|reset)/i.test(text) ||
+    /(?:restart.*app.*beginning|start\s+fresh.*expense)/i.test(text);
+
+  if (aiResult && aiResult.action === "UNKNOWN" && !isClearOrDeleteExpenseFastCheck) {
     console.log(`[SILENTLY IGNORED UNKNOWN] Sender: ${senderNumber}, text: "${text}"`);
     return { handled: true, ignored: "ai_unknown_silent" };
   }
@@ -3054,7 +3061,8 @@ Return ONLY valid JSON matching this schema:
     /(?:viyadam|wiyadam|expenses?)\s*(?:okkoma|okkomma|list\s*eka)?\s*(?:clear|reset|delete|ain\s*karanna|ain\s*kranna|makanna)/i.test(text) ||
     /(?:වියදම්|වියදම)\s*(?:ඔක්කොම|සියල්ල|ලැයිස්තුව|ටික)?\s*(?:මකන්න|අයින්\s*කරන්න|clear\s*කරන්න|reset\s*කරන්න)/i.test(text) ||
     /(?:ඔක්කොම|සියලු)\s*වියදම්\s*(?:මකන්න|අයින්\s*කරන්න|clear|reset)/i.test(text) ||
-    /(?:start\s+fresh|aluthin\s+patan).*(?:expense|viyadam|wiyadam|වියදම්)/i.test(text);
+    /(?:start\s+fresh|aluthin\s+patan).*(?:expense|viyadam|wiyadam|වියදම්)/i.test(text) ||
+    /(?:clear\s+all.*expenses?|restart\s+(?:the\s+)?app\s+(?:from\s+)?(?:the\s+)?(?:beginning|scratch|start))/i.test(text);
 
   if (isExpenseClearAllMatch) {
     const existing = await listFamilyExpenses({ limit: 5000 });

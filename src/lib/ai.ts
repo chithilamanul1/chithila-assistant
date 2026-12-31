@@ -685,61 +685,150 @@ Analyze the message and classify the intent into strict JSON with the following 
 
 Return ONLY valid JSON. No markdown code blocks or extra text.`;
 
+function safeParseJsonObject(rawContent: string): AssistantParsedAction | null {
+  const cleaned = rawContent
+    .replace(/```json\s*/gi, "")
+    .replace(/```/g, "")
+    .trim();
+  const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+  if (!jsonMatch) return null;
+
+  const candidate = jsonMatch[0];
   try {
-    let res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk",
-        "X-Title": "Chithila Transport AI Brain",
-      },
-      body: JSON.stringify({
-        model: chosenModel,
-        temperature: 0.1,
-        max_tokens: 1200,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: `User message from ${params.senderName || "User"}: "${params.text}"` },
-        ],
-      }),
-      signal: AbortSignal.timeout(12000),
+    return JSON.parse(candidate) as AssistantParsedAction;
+  } catch {
+    // Repair common LLM JSON slips: trailing commas before } or ], and unescaped newlines
+    try {
+      const repaired = candidate
+        .replace(/,\s*([}\]])/g, "$1")
+        .replace(/\r?\n/g, " ");
+      return JSON.parse(repaired) as AssistantParsedAction;
+    } catch {
+      return null;
+    }
+  }
+}
+
+async function callOpenRouterBrain(params: {
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  userPrompt: string;
+  title: string;
+  useJsonFormat: boolean;
+}): Promise<{ ok: boolean; status: number; content: string; errorText: string }> {
+  const bodyPayload: Record<string, unknown> = {
+    model: params.model,
+    temperature: 0.1,
+    max_tokens: 1200,
+    messages: [
+      { role: "system", content: params.systemPrompt },
+      { role: "user", content: params.userPrompt },
+    ],
+  };
+  if (params.useJsonFormat) {
+    bodyPayload.response_format = { type: "json_object" };
+  }
+
+  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${params.apiKey}`,
+      "Content-Type": "application/json",
+      "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk",
+      "X-Title": params.title,
+    },
+    body: JSON.stringify(bodyPayload),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (!res.ok) {
+    const errorText = await res.text().catch(() => "");
+    return { ok: false, status: res.status, content: "", errorText };
+  }
+
+  const payload = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  return {
+    ok: true,
+    status: res.status,
+    content: payload.choices?.[0]?.message?.content?.trim() || "",
+    errorText: "",
+  };
+}
+
+  try {
+    const userPrompt = `User message from ${params.senderName || "User"}: "${params.text}"`;
+
+    // Attempt 1: Primary model with strict JSON response_format
+    let resp = await callOpenRouterBrain({
+      apiKey,
+      model: chosenModel,
+      systemPrompt,
+      userPrompt,
+      title: "Chithila Transport AI Brain",
+      useJsonFormat: true,
     });
 
-    if (!res.ok && fallbackModel && fallbackModel !== chosenModel) {
-      console.warn(`[OpenRouter Brain] Primary model ${chosenModel} returned ${res.status}. Falling back to ${fallbackModel}...`);
-      res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-          "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk",
-          "X-Title": "Chithila Transport AI Brain (Fallback)",
-        },
-        body: JSON.stringify({
-          model: fallbackModel,
-          temperature: 0.1,
-          max_tokens: 1200,
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: `User message from ${params.senderName || "User"}: "${params.text}"` },
-          ],
-        }),
-        signal: AbortSignal.timeout(12000),
+    // If provider rejected response_format with 400, retry primary model without it
+    if (!resp.ok && resp.status === 400) {
+      resp = await callOpenRouterBrain({
+        apiKey,
+        model: chosenModel,
+        systemPrompt,
+        userPrompt,
+        title: "Chithila Transport AI Brain",
+        useJsonFormat: false,
       });
     }
 
-    if (!res.ok) return null;
+    if (resp.ok && resp.content) {
+      const parsed = safeParseJsonObject(resp.content);
+      if (parsed && parsed.action) return parsed;
+      console.warn(
+        `[OpenRouter Brain] Invalid JSON from ${chosenModel}, trying fallback. Sample: ${resp.content.slice(0, 180)}`
+      );
+    } else if (!resp.ok) {
+      console.warn(
+        `[OpenRouter Brain] Primary model ${chosenModel} returned HTTP ${resp.status}: ${resp.errorText.slice(0, 180)}`
+      );
+    }
 
-    const payload = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const rawContent = payload.choices?.[0]?.message?.content?.trim() || "";
-    const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return null;
+    // Attempt 2: Fallback model
+    if (fallbackModel && fallbackModel !== chosenModel) {
+      let fbResp = await callOpenRouterBrain({
+        apiKey,
+        model: fallbackModel,
+        systemPrompt,
+        userPrompt,
+        title: "Chithila Transport AI Brain (Fallback)",
+        useJsonFormat: true,
+      });
+      if (!fbResp.ok && fbResp.status === 400) {
+        fbResp = await callOpenRouterBrain({
+          apiKey,
+          model: fallbackModel,
+          systemPrompt,
+          userPrompt,
+          title: "Chithila Transport AI Brain (Fallback)",
+          useJsonFormat: false,
+        });
+      }
+      if (fbResp.ok && fbResp.content) {
+        const parsedFb = safeParseJsonObject(fbResp.content);
+        if (parsedFb && parsedFb.action) return parsedFb;
+        console.warn(
+          `[OpenRouter Brain] Invalid JSON from fallback ${fallbackModel}. Sample: ${fbResp.content.slice(0, 180)}`
+        );
+      } else if (!fbResp.ok) {
+        console.warn(
+          `[OpenRouter Brain] Fallback model ${fallbackModel} returned HTTP ${fbResp.status}: ${fbResp.errorText.slice(0, 180)}`
+        );
+      }
+    }
 
-    const parsed = JSON.parse(jsonMatch[0]) as AssistantParsedAction;
-    return parsed;
+    return null;
   } catch (err) {
     console.warn("[OpenRouter Brain Error]", err);
     return null;

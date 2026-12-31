@@ -11,7 +11,11 @@
 /**
  * Gets the active Google AI / Cloud API key, preferring valid keys starting with 'AIzaSy'.
  */
+// Cooldown cache so a revoked/403 Google key doesn't spam 4 failed HTTP calls per voice note
+let googleKeyDeniedUntil = 0;
+
 function getGoogleApiKey(): string {
+  if (Date.now() < googleKeyDeniedUntil) return "";
   const ttsKey = (process.env.GOOGLE_TTS_API_KEY || "").trim();
   const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
   const googleKey = (process.env.GOOGLE_API_KEY || "").trim();
@@ -257,7 +261,14 @@ async function synthesizeGeminiFlashTTS(
 
       if (!res.ok) {
         const errText = await res.text().catch(() => "");
-        console.warn(`[Gemini Flash TTS] Model ${model} returned HTTP ${res.status}: ${errText.slice(0, 160)}`);
+        if (res.status === 401 || res.status === 403) {
+          googleKeyDeniedUntil = Date.now() + 60 * 60 * 1000;
+          console.warn(
+            `[Gemini Flash TTS] API key returned HTTP ${res.status} (${model}) — skipping direct Gemini TTS for 1 hour and using fallback voice.`
+          );
+          return null;
+        }
+        console.warn(`[Gemini Flash TTS] Model ${model} returned HTTP ${res.status}: ${errText.slice(0, 120)}`);
         continue;
       }
 
@@ -328,6 +339,10 @@ async function synthesizeGoogleCloudTTS(text: string, lang: "si" | "en" = "en"):
           console.log(`[Google Cloud TTS] Synthesized audio with ${voice.name} (${lang})`);
           return Buffer.from(data.audioContent, "base64");
         }
+      } else if (res.status === 401 || res.status === 403) {
+        googleKeyDeniedUntil = Date.now() + 60 * 60 * 1000;
+        console.warn(`[Google Cloud TTS] API key returned HTTP ${res.status} — skipping for 1 hour.`);
+        return null;
       }
     } catch (err: any) {
       console.warn(`[Google Cloud TTS Exception for ${voice.name}]`, err?.message || err);
