@@ -11,11 +11,20 @@ import {
   listUsers,
   searchMemories,
   updateReminderStatus,
+  deleteReminder,
+  cancelReminderByTitle,
+  deleteUserTask,
+  deleteUserTaskByTitle,
+  deleteListItem,
+  deleteMemory,
   getFamilyExpenseDailySummary,
   getFamilyExpenseMonthlySummary,
   createFamilyExpense,
+  deleteFamilyExpense,
+  deleteLatestFamilyExpense,
   toggleListItem,
   clearCompletedListItems,
+  updateTaskColumn,
   listAirforceDriverProfiles,
   listUserHabits,
   createUserHabit,
@@ -32,13 +41,17 @@ import type { KanbanColumnStatus, MemoryRecord, ReminderRecord, UserTaskRecord }
 export interface IntentParseResult {
   intent:
     | "REMINDER"
+    | "REMINDER_CANCEL"
     | "REMEMBER"
     | "RECALL"
     | "LIST_ADD"
     | "LIST_VIEW"
     | "LIST_CHECK"
     | "LIST_CLEAR"
+    | "LIST_REMOVE"
     | "TASK_ADD"
+    | "TASK_DELETE"
+    | "TASK_COMPLETE"
     | "TASK_VIEW_TODAY"
     | "BRIEFING_WEEK"
     | "HABIT_LOG"
@@ -46,6 +59,7 @@ export interface IntentParseResult {
     | "AUTOPILOT_VIEW"
     | "CALENDAR_SCHEDULE"
     | "MEDITATE_MODE"
+    | "EXPENSE_DELETE"
     | "UNKNOWN";
   data?: Record<string, any>;
 }
@@ -151,6 +165,113 @@ export function parseSecondBrainIntent(text: string): IntentParseResult {
 
   if (actionWordCount >= 2 && (lower.includes(" and ") || lower.includes(",") || clean.length > 50)) {
     return { intent: "UNKNOWN" };
+  }
+
+  // 0.1 Reminder Cancel / Delete: "cancel reminder", "delete reminder", "reminder eka ain karanna"
+  if (
+    lower.startsWith("cancel reminder") ||
+    lower.startsWith("delete reminder") ||
+    lower.startsWith("remove reminder") ||
+    lower.includes("reminder cancel") ||
+    lower.includes("reminder eka cancel") ||
+    lower.includes("reminder eka ain") ||
+    lower.includes("reminder ain") ||
+    lower.includes("මතක් කිරීම cancel") ||
+    lower.includes("reminder delete")
+  ) {
+    const title = clean
+      .replace(/^(?:cancel\s+reminder|delete\s+reminder|remove\s+reminder)\s*/i, "")
+      .replace(/(?:reminder\s*(?:eka)?\s*(?:cancel|delete|ain\s*karanna|ain\s*kranna)?)$/i, "")
+      .trim();
+    return {
+      intent: "REMINDER_CANCEL",
+      data: { title },
+    };
+  }
+
+  // 0.2 Task Delete / Complete: "delete task", "task eka ain karanna", "remove task"
+  if (
+    lower.startsWith("delete task") ||
+    lower.startsWith("remove task") ||
+    lower.startsWith("delete last task") ||
+    lower.includes("task delete") ||
+    lower.includes("task eka delete") ||
+    lower.includes("task eka ain") ||
+    lower.includes("task ain karanna") ||
+    lower.includes("task ain kranna")
+  ) {
+    const title = clean
+      .replace(/^(?:delete\s+task|remove\s+task|delete\s+last\s+task)\s*[:\s]*/i, "")
+      .replace(/(?:task\s*(?:eka)?\s*(?:delete|remove|ain\s*karanna|ain\s*kranna))$/i, "")
+      .trim();
+    return {
+      intent: "TASK_DELETE",
+      data: { title },
+    };
+  }
+
+  if (
+    lower.startsWith("complete task") ||
+    lower.startsWith("finish task") ||
+    lower.includes("task done") ||
+    lower.includes("task eka done") ||
+    lower.includes("task eka iwarai")
+  ) {
+    const title = clean
+      .replace(/^(?:complete\s+task|finish\s+task)\s*[:\s]*/i, "")
+      .replace(/(?:task\s*(?:eka)?\s*(?:done|iwarai))$/i, "")
+      .trim();
+    return {
+      intent: "TASK_COMPLETE",
+      data: { title },
+    };
+  }
+
+  // 0.3 Expense Delete / Undo: "delete last expense", "wiyadam ain karanna", "viyadama delete karanna"
+  if (
+    lower.startsWith("delete last expense") ||
+    lower.startsWith("remove last expense") ||
+    lower.startsWith("cancel last expense") ||
+    lower.startsWith("undo expense") ||
+    lower.startsWith("delete expense") ||
+    lower.startsWith("remove expense") ||
+    lower.includes("wiyadam ain") ||
+    lower.includes("wiyadama ain") ||
+    lower.includes("viyadam ain") ||
+    lower.includes("viyadama ain") ||
+    lower.includes("viyadam delete") ||
+    lower.includes("wiyadam delete") ||
+    lower.includes("වියදම අයින් කරන්න") ||
+    lower.includes("වියදම delete")
+  ) {
+    const numMatch = clean.match(/(\d[\d,.]*)/);
+    const amount = numMatch ? parseFloat(numMatch[1].replace(/,/g, "")) : undefined;
+    const desc = clean
+      .replace(/^(?:delete\s+last\s+expense|remove\s+last\s+expense|cancel\s+last\s+expense|undo\s+expense|delete\s+expense|remove\s+expense)\s*/i, "")
+      .replace(/(?:(?:viyadam|wiyadam|වියදම)\s*(?:eka)?\s*(?:ain\s*karanna|ain\s*kranna|delete|remove))$/i, "")
+      .trim();
+    return {
+      intent: "EXPENSE_DELETE",
+      data: { amount, description: desc },
+    };
+  }
+
+  // 0.4 List Item Removal: "remove milk from list", "list eken diesel receipt ain karanna"
+  if (
+    (lower.startsWith("remove ") && (lower.includes("from list") || lower.includes("from my list"))) ||
+    (lower.startsWith("delete ") && (lower.includes("from list") || lower.includes("from my list"))) ||
+    lower.includes("list eken ain") ||
+    lower.includes("list eken delete")
+  ) {
+    const item = clean
+      .replace(/^(?:remove|delete)\s+/i, "")
+      .replace(/\s+from\s+(?:my\s+)?list.*$/i, "")
+      .replace(/\s+list\s+eken\s*(?:ain\s*karanna|delete).*$/i, "")
+      .trim();
+    return {
+      intent: "LIST_REMOVE",
+      data: { item },
+    };
   }
 
   // 1. Reminders: "remind me friday to renew domain", "thawa winadi 2 kin pass office ekata call karanna mathak karann", "හෙට උදේ 9ට Biyagama යන්න reminder එකක් දාන්න"
@@ -455,6 +576,88 @@ export async function executeSecondBrainCommand(params: {
   intent: IntentParseResult;
 }): Promise<string> {
   const { userIdOrPhone, userName, isDad, intent } = params;
+
+  // 0.1 REMINDER CANCEL
+  if (intent.intent === "REMINDER_CANCEL") {
+    const title = intent.data?.title;
+    const cancelled = await cancelReminderByTitle(userIdOrPhone, title);
+    if (cancelled) {
+      return (
+        `🚫 *Reminder Cancelled!*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *Reminder:* ${cancelled.title}\n` +
+        `_මතක් කිරීම (Reminder) සාර්ථකව cancel කළා._ ⏰❌`
+      );
+    }
+    return `⚠️ Cancel කිරීමට reminder එකක් හමුවුණේ නැත (No matching active reminder found). Check with "today".`;
+  }
+
+  // 0.2 TASK DELETE
+  if (intent.intent === "TASK_DELETE") {
+    const title = intent.data?.title;
+    const deleted = await deleteUserTaskByTitle(userIdOrPhone, title);
+    if (deleted) {
+      return (
+        `🗑️ *Task Removed!*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *Deleted Task:* ${deleted.title}\n` +
+        `_Task එක Second Brain Action Board එකෙන් සාර්ථකව delete කරලා අයින් කළා._ ✅`
+      );
+    }
+    return `⚠️ Delete කිරීමට task එකක් හමුවුණේ නැත (No matching task found). Reply "today" to view active tasks.`;
+  }
+
+  // 0.3 TASK COMPLETE
+  if (intent.intent === "TASK_COMPLETE") {
+    const title = intent.data?.title;
+    const tasks = await listUserTasks(userIdOrPhone);
+    const target = title ? tasks.find((t) => t.title.toLowerCase().includes(title.toLowerCase())) : tasks[0];
+    if (target) {
+      await updateTaskColumn(target.id, "DONE");
+      return (
+        `🎉 *Task Completed!*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *Task:* ${target.title}\n` +
+        `_Kanban board එකේ DONE වලට move කළා._ ✅`
+      );
+    }
+    return `⚠️ Complete කිරීමට task එකක් හමුවුණේ නැත (No matching task found).`;
+  }
+
+  // 0.4 EXPENSE DELETE
+  if (intent.intent === "EXPENSE_DELETE") {
+    const deleted = await deleteLatestFamilyExpense({
+      amount: intent.data?.amount,
+      descriptionQuery: intent.data?.description,
+    });
+    if (deleted) {
+      const summary = await getFamilyExpenseMonthlySummary();
+      const memberLabel = formatFamilyMemberLabel(deleted.member);
+      return (
+        `🗑️ *Family Expense Removed!*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *Item:* ${deleted.description}\n` +
+        `• *For:* ${memberLabel}\n` +
+        `• *Amount Removed:* RS ${deleted.amount.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `🏠 *Updated Household Spend (${summary.monthName}):* RS ${summary.totalAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+        `_වියදම සාර්ථකව delete කරලා අයින් කළා._ ✅`
+      );
+    }
+    return `⚠️ Delete කිරීමට වියදමක් හමුවුණේ නැත (No matching expense found). Reply "expenses" to see logged expenses.`;
+  }
+
+  // 0.5 LIST REMOVE
+  if (intent.intent === "LIST_REMOVE" && intent.data) {
+    const { item } = intent.data;
+    const list = await getUserOrCreateList(userIdOrPhone, "Personal Checklist");
+    const found = (list.items || []).find((i) => i.item_text.toLowerCase().includes(item.toLowerCase()));
+    if (found) {
+      await deleteListItem(list.id, found.id);
+      return `🗑️ Removed *${found.item_text}* from your checklist! ✅`;
+    }
+    return `I couldn't find "${item}" on your checklist. Reply "list" to view items.`;
+  }
 
   // 1. REMINDER
   if (intent.intent === "REMINDER" && intent.data) {

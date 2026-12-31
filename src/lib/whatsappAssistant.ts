@@ -22,6 +22,10 @@ import {
   updatePORequestDetails,
   upsertAirforceDriverProfile,
   createFamilyExpense,
+  deleteFamilyExpense,
+  deleteLatestFamilyExpense,
+  deleteUserTaskByTitle,
+  cancelReminderByTitle,
   getFamilyExpenseMonthlySummary,
   getFamilyExpenseDailySummary,
   listFamilyExpenses,
@@ -1618,6 +1622,73 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       return { handled: true, replyText: summaryReply };
     }
 
+    if (aiResult.action === "EXPENSE_DELETE") {
+      const amount = aiResult.params.expenseAmount ? Math.abs(Number(aiResult.params.expenseAmount)) : undefined;
+      const member =
+        aiResult.params.expenseMember && aiResult.params.expenseMember !== "ALL"
+          ? (aiResult.params.expenseMember as FamilyMember)
+          : undefined;
+      const deleted = await deleteLatestFamilyExpense({
+        member,
+        amount,
+        descriptionQuery: aiResult.params.expenseTitle || undefined,
+      });
+
+      if (deleted) {
+        const summary = await getFamilyExpenseMonthlySummary();
+        const memberLabel = formatFamilyMemberLabel(deleted.member);
+        const reply =
+          `🗑️ *Family Expense Removed!*\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `• *Item:* ${deleted.description}\n` +
+          `• *For:* ${memberLabel}\n` +
+          `• *Amount Removed:* RS ${deleted.amount.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `🏠 *Updated Household Spend (${summary.monthName}):* RS ${summary.totalAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+          `_වියදම සාර්ථකව delete කරලා අයින් කළා._ ✅`;
+        await sendAssistantReply(reply);
+        return { handled: true, replyText: reply };
+      } else {
+        const reply = `⚠️ Delete කිරීමට වියදමක් හමුවුණේ නැත (No matching expense found to delete). Reply "expenses" to see logged items.`;
+        await sendAssistantReply(reply);
+        return { handled: true, replyText: reply };
+      }
+    }
+
+    if (aiResult.action === "TASK_DELETE") {
+      const deleted = await deleteUserTaskByTitle(senderNumber, aiResult.params.taskTitle || undefined);
+      if (deleted) {
+        const reply =
+          `🗑️ *Task Removed!*\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `• *Deleted Task:* ${deleted.title}\n` +
+          `_Task එක Second Brain Action Board එකෙන් සාර්ථකව delete කළා._ ✅`;
+        await sendAssistantReply(reply);
+        return { handled: true, replyText: reply };
+      } else {
+        const reply = `⚠️ Delete කිරීමට task එකක් හමුවුණේ නැත (No matching task found). Reply "today" to see active tasks.`;
+        await sendAssistantReply(reply);
+        return { handled: true, replyText: reply };
+      }
+    }
+
+    if (aiResult.action === "REMINDER_CANCEL") {
+      const cancelled = await cancelReminderByTitle(senderNumber, aiResult.params.reminderTitle || undefined);
+      if (cancelled) {
+        const reply =
+          `🚫 *Reminder Cancelled!*\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `• *Reminder:* ${cancelled.title}\n` +
+          `_මතක් කිරීම (Reminder) සාර්ථකව cancel කළා._ ⏰❌`;
+        await sendAssistantReply(reply);
+        return { handled: true, replyText: reply };
+      } else {
+        const reply = `⚠️ Cancel කිරීමට reminder එකක් හමුවුණේ නැත (No matching active reminder found).`;
+        await sendAssistantReply(reply);
+        return { handled: true, replyText: reply };
+      }
+    }
+
     if (aiResult.action === "UNPAID_SUMMARY") {
       const unpaidReply = (await processGeneralTransportQuery("unpaid")) || "No unpaid invoices found.";
       await sendAssistantReply(unpaidReply);
@@ -2345,6 +2416,84 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
 
     await sendEvolutionWhatsApp({ to: senderNumber, message: confirmPrompt });
     return { handled: true, replyText: confirmPrompt };
+  }
+
+  // 9.8 Fast-Path Deletion & Cancellation Commands (Expenses, Tasks, Reminders)
+  const isExpenseDeleteMatch =
+    text.match(/^(?:delete|remove|cancel|undo)\s+(?:last\s+)?(?:expense|viyadam|wiyadam|bill)/i) ||
+    text.match(/^(?:viyadam|wiyadam|bill|expense)\s*(?:eka)?\s*(?:ain\s*karanna|ain\s*kranna|delete|remove|cancel)/i) ||
+    text.match(/^(?:delete|remove|ain\s*karanna)\s*(?:rs\.?|lkr)?\s*([0-9,]+)\s*(?:expense|viyadam|wiyadam)?/i);
+
+  if (isExpenseDeleteMatch) {
+    const rawAmt = isExpenseDeleteMatch[1] ? parseFloat(isExpenseDeleteMatch[1].replace(/,/g, "")) : undefined;
+    const deleted = await deleteLatestFamilyExpense({
+      amount: rawAmt,
+      descriptionQuery: rawAmt ? undefined : text.replace(/^(?:delete|remove|cancel|undo|ain\s*karanna)\s*/i, "").trim(),
+    });
+
+    if (deleted) {
+      const summary = await getFamilyExpenseMonthlySummary();
+      const memberLabel = formatFamilyMemberLabel(deleted.member);
+      const reply =
+        `🗑️ *Family Expense Removed!*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *Item:* ${deleted.description}\n` +
+        `• *For:* ${memberLabel}\n` +
+        `• *Amount Removed:* RS ${deleted.amount.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `🏠 *Updated Household Spend (${summary.monthName}):* RS ${summary.totalAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+        `_වියදම සාර්ථකව delete කරලා අයින් කළා._ ✅`;
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply };
+    } else {
+      const reply = `⚠️ Delete කිරීමට වියදමක් හමුවුණේ නැත (No matching expense found to delete). Reply "expenses" to see logged items.`;
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply };
+    }
+  }
+
+  const isTaskDeleteMatch =
+    text.match(/^(?:delete\s+task|remove\s+task|delete\s+last\s+task)\s*[:\s]*(.*)/i) ||
+    text.match(/^task\s*(?:eka)?\s*(?:delete|remove|ain\s*karanna|ain\s*kranna)\s*(.*)/i);
+
+  if (isTaskDeleteMatch) {
+    const titleQuery = (isTaskDeleteMatch[1] || "").trim();
+    const deleted = await deleteUserTaskByTitle(senderNumber, titleQuery || undefined);
+    if (deleted) {
+      const reply =
+        `🗑️ *Task Removed!*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *Deleted Task:* ${deleted.title}\n` +
+        `_Task එක Second Brain Action Board එකෙන් සාර්ථකව delete කළා._ ✅`;
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply };
+    } else {
+      const reply = `⚠️ Delete කිරීමට task එකක් හමුවුණේ නැත (No matching task found). Reply "today" to see active tasks.`;
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply };
+    }
+  }
+
+  const isReminderCancelMatch =
+    text.match(/^(?:cancel\s+reminder|delete\s+reminder|remove\s+reminder)\s*[:\s]*(.*)/i) ||
+    text.match(/^reminder\s*(?:eka)?\s*(?:cancel|delete|remove|ain\s*karanna)\s*(.*)/i);
+
+  if (isReminderCancelMatch) {
+    const titleQuery = (isReminderCancelMatch[1] || "").trim();
+    const cancelled = await cancelReminderByTitle(senderNumber, titleQuery || undefined);
+    if (cancelled) {
+      const reply =
+        `🚫 *Reminder Cancelled!*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *Reminder:* ${cancelled.title}\n` +
+        `_මතක් කිරීම (Reminder) සාර්ථකව cancel කළා._ ⏰❌`;
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply };
+    } else {
+      const reply = `⚠️ Cancel කිරීමට reminder එකක් හමුවුණේ නැත (No matching active reminder found).`;
+      await sendAssistantReply(reply);
+      return { handled: true, replyText: reply };
+    }
   }
 
   // 10. Direct Expense Fast-Path (Home & Family Financial Manager: Mom, Dad, Home, Me)

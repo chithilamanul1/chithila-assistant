@@ -14,6 +14,14 @@ import {
   toggleListItem,
   updateReminderStatus,
   updateTaskColumn,
+  deleteReminder,
+  deleteUserTask,
+  deleteMemory,
+  deleteListItem,
+  listFamilyExpenses,
+  getFamilyExpenseMonthlySummary,
+  createFamilyExpense,
+  deleteFamilyExpense,
 } from "@/lib/db";
 
 export async function GET() {
@@ -26,7 +34,7 @@ export async function GET() {
     const ownerId = user.id;
     const phone = user.phone || "";
 
-    const [reminders, memories, lists, tasks, taskBoard] = await Promise.all([
+    const [reminders, memories, lists, tasks, taskBoard, familyExpenses, expenseSummary] = await Promise.all([
       listUserReminders(ownerId).then((res) => {
         if (!res.length && phone) return listUserReminders(phone);
         return res;
@@ -35,6 +43,8 @@ export async function GET() {
       listAllLists(ownerId),
       listUserTasks(ownerId),
       getUserOrCreateTaskBoard(ownerId),
+      listFamilyExpenses({ limit: 50 }),
+      getFamilyExpenseMonthlySummary(),
     ]);
 
     return NextResponse.json({
@@ -44,6 +54,8 @@ export async function GET() {
       lists,
       tasks,
       taskBoard,
+      familyExpenses,
+      expenseSummary,
     });
   } catch (err) {
     console.error("GET /api/brain error:", err);
@@ -157,6 +169,56 @@ export async function POST(req: Request) {
       }
       await updateTaskColumn(taskId, columnStatus);
       return NextResponse.json({ success: true });
+    }
+
+    if (action === "DELETE_TASK") {
+      const { taskId } = body;
+      if (!taskId) return NextResponse.json({ error: "taskId is required" }, { status: 400 });
+      const deleted = await deleteUserTask(taskId);
+      return NextResponse.json({ success: true, deleted });
+    }
+
+    if (action === "DELETE_REMINDER") {
+      const { reminderId } = body;
+      if (!reminderId) return NextResponse.json({ error: "reminderId is required" }, { status: 400 });
+      const deleted = await deleteReminder(reminderId);
+      return NextResponse.json({ success: true, deleted });
+    }
+
+    if (action === "DELETE_MEMORY") {
+      const { memoryId } = body;
+      if (!memoryId) return NextResponse.json({ error: "memoryId is required" }, { status: 400 });
+      const success = await deleteMemory(memoryId);
+      return NextResponse.json({ success });
+    }
+
+    if (action === "DELETE_LIST_ITEM") {
+      const { listId, itemId } = body;
+      if (!listId || !itemId) return NextResponse.json({ error: "listId and itemId are required" }, { status: 400 });
+      const success = await deleteListItem(listId, itemId);
+      return NextResponse.json({ success });
+    }
+
+    if (action === "CREATE_EXPENSE") {
+      const { member, amount, category, description } = body;
+      if (!amount || isNaN(Number(amount))) {
+        return NextResponse.json({ error: "Valid amount is required" }, { status: 400 });
+      }
+      const record = await createFamilyExpense({
+        ownerId,
+        member: member || "ME",
+        amount: Math.abs(Number(amount)),
+        category: category || "General",
+        description: description || "Expense",
+      });
+      return NextResponse.json({ success: true, expense: record });
+    }
+
+    if (action === "DELETE_EXPENSE") {
+      const { expenseId } = body;
+      if (!expenseId) return NextResponse.json({ error: "expenseId is required" }, { status: 400 });
+      const deleted = await deleteFamilyExpense(expenseId);
+      return NextResponse.json({ success: true, deleted });
     }
 
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });

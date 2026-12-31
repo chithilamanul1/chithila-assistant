@@ -21,8 +21,14 @@ import {
   Trash2,
   Tag,
   Zap,
+  Wallet,
+  Coins,
+  DollarSign,
 } from "lucide-react";
 import type {
+  FamilyExpenseMonthlySummary,
+  FamilyExpenseRecord,
+  FamilyMember,
   KanbanColumnStatus,
   MemoryRecord,
   ReminderRecord,
@@ -33,12 +39,14 @@ import type {
 } from "@/lib/types";
 
 export function SecondBrainPanel() {
-  const [activeTab, setActiveTab] = useState<"KANBAN" | "REMINDERS" | "MEMORIES" | "LISTS" | "AUTOPILOT">("KANBAN");
+  const [activeTab, setActiveTab] = useState<"KANBAN" | "REMINDERS" | "MEMORIES" | "LISTS" | "EXPENSES" | "AUTOPILOT">("KANBAN");
   const [loading, setLoading] = useState(true);
   const [reminders, setReminders] = useState<ReminderRecord[]>([]);
   const [memories, setMemories] = useState<MemoryRecord[]>([]);
   const [lists, setLists] = useState<UserListRecord[]>([]);
   const [tasks, setTasks] = useState<UserTaskRecord[]>([]);
+  const [familyExpenses, setFamilyExpenses] = useState<FamilyExpenseRecord[]>([]);
+  const [expenseSummary, setExpenseSummary] = useState<FamilyExpenseMonthlySummary | null>(null);
 
   // Form states
   const [newTaskTitle, setNewTaskTitle] = useState("");
@@ -57,6 +65,11 @@ export function SecondBrainPanel() {
   const [selectedListId, setSelectedListId] = useState<string>("");
   const [newListItemText, setNewListItemText] = useState("");
 
+  const [newExpenseMember, setNewExpenseMember] = useState<FamilyMember>("ME");
+  const [newExpenseAmount, setNewExpenseAmount] = useState("");
+  const [newExpenseCategory, setNewExpenseCategory] = useState("General");
+  const [newExpenseDesc, setNewExpenseDesc] = useState("");
+
   const [actionLoading, setActionLoading] = useState(false);
 
   const fetchBrainData = async () => {
@@ -69,6 +82,8 @@ export function SecondBrainPanel() {
       setMemories(data.memories || []);
       setLists(data.lists || []);
       setTasks(data.tasks || []);
+      setFamilyExpenses(data.familyExpenses || []);
+      setExpenseSummary(data.expenseSummary || null);
       if (data.lists?.length && !selectedListId) {
         setSelectedListId(data.lists[0].id);
       }
@@ -251,6 +266,111 @@ export function SecondBrainPanel() {
     }
   };
 
+  // --- DELETION ACTIONS ---
+  const handleDeleteTask = async (taskId: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (!confirm("Are you sure you want to delete this task?")) return;
+    try {
+      await fetch("/api/brain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "DELETE_TASK", taskId }),
+      });
+      setTasks((prev) => prev.filter((t) => t.id !== taskId));
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleDeleteReminder = async (reminderId: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (!confirm("Are you sure you want to cancel/delete this reminder?")) return;
+    try {
+      await fetch("/api/brain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "DELETE_REMINDER", reminderId }),
+      });
+      setReminders((prev) => prev.filter((r) => r.id !== reminderId));
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleDeleteMemory = async (memoryId: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (!confirm("Are you sure you want to forget/delete this memory?")) return;
+    try {
+      await fetch("/api/brain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "DELETE_MEMORY", memoryId }),
+      });
+      setMemories((prev) => prev.filter((m) => m.id !== memoryId));
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleDeleteListItem = async (listId: string, itemId: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    try {
+      await fetch("/api/brain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "DELETE_LIST_ITEM", listId, itemId }),
+      });
+      setLists((prev) =>
+        prev.map((l) => (l.id === listId ? { ...l, items: (l.items || []).filter((i) => i.id !== itemId) } : l))
+      );
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  // --- EXPENSE ACTIONS ---
+  const handleDeleteExpense = async (expenseId: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (!confirm("Are you sure you want to delete this expense record?")) return;
+    try {
+      await fetch("/api/brain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "DELETE_EXPENSE", expenseId }),
+      });
+      await fetchBrainData();
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleCreateExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = parseFloat(newExpenseAmount.replace(/,/g, ""));
+    if (!amt || isNaN(amt)) return;
+    try {
+      setActionLoading(true);
+      const res = await fetch("/api/brain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "CREATE_EXPENSE",
+          member: newExpenseMember,
+          amount: amt,
+          category: newExpenseCategory,
+          description: newExpenseDesc.trim() || "Family Expense",
+        }),
+      });
+      if (res.ok) {
+        setNewExpenseAmount("");
+        setNewExpenseDesc("");
+        await fetchBrainData();
+      }
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   const filteredMemories = memories.filter((m) => {
     if (!memorySearch) return true;
     const q = memorySearch.toLowerCase();
@@ -396,6 +516,23 @@ export function SecondBrainPanel() {
         </button>
 
         <button
+          onClick={() => setActiveTab("EXPENSES")}
+          className={`px-4 py-2.5 text-xs font-bold rounded-lg flex items-center gap-2 transition ${
+            activeTab === "EXPENSES"
+              ? "bg-purple-600 text-white shadow"
+              : "text-slate-400 hover:text-white hover:bg-slate-800/60"
+          }`}
+        >
+          <Wallet className="w-3.5 h-3.5 text-emerald-400" />
+          Family Finance &amp; Expenses
+          {expenseSummary && expenseSummary.totalAmount > 0 && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold">
+              RS {expenseSummary.totalAmount.toLocaleString()}
+            </span>
+          )}
+        </button>
+
+        <button
           onClick={() => setActiveTab("AUTOPILOT")}
           className={`px-4 py-2.5 text-xs font-bold rounded-lg flex items-center gap-2 transition ${
             activeTab === "AUTOPILOT"
@@ -502,7 +639,7 @@ export function SecondBrainPanel() {
 
                           <div className="flex items-center justify-between pt-2 border-t border-slate-900 text-[10px] text-slate-500">
                             <span>{new Date(task.created_at).toLocaleDateString()}</span>
-                            <div className="flex items-center gap-1">
+                            <div className="flex items-center gap-1.5">
                               {col.id !== "TODAY" && col.id !== "DONE" && (
                                 <button
                                   onClick={() => handleMoveTask(task.id, "TODAY")}
@@ -519,6 +656,13 @@ export function SecondBrainPanel() {
                                   Done
                                 </button>
                               )}
+                              <button
+                                onClick={(e) => handleDeleteTask(task.id, e)}
+                                title="Delete task"
+                                className="text-slate-500 hover:text-red-400 p-1 rounded hover:bg-red-500/10 transition"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
                             </div>
                           </div>
                         </div>
@@ -679,6 +823,13 @@ export function SecondBrainPanel() {
                           Done
                         </button>
                       )}
+                      <button
+                        onClick={(e) => handleDeleteReminder(r.id, e)}
+                        title="Delete reminder"
+                        className="p-1.5 text-slate-500 hover:text-red-400 rounded-lg hover:bg-red-500/10 transition border border-transparent hover:border-red-500/20"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
                 ))
@@ -765,12 +916,21 @@ export function SecondBrainPanel() {
 
                   <div className="pt-2 border-t border-slate-800/60 flex items-center justify-between text-[10px] text-slate-500">
                     <span>Source: {m.source_type}</span>
-                    <button
-                      onClick={() => navigator.clipboard.writeText(m.content_text)}
-                      className="text-purple-400 hover:text-purple-300 transition"
-                    >
-                      Copy
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => navigator.clipboard.writeText(m.content_text)}
+                        className="text-purple-400 hover:text-purple-300 transition"
+                      >
+                        Copy
+                      </button>
+                      <button
+                        onClick={(e) => handleDeleteMemory(m.id, e)}
+                        title="Forget / Delete memory"
+                        className="text-slate-500 hover:text-red-400 transition p-1 rounded hover:bg-red-500/10"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))
@@ -838,24 +998,250 @@ export function SecondBrainPanel() {
                 selectedList.items.map((item) => (
                   <div
                     key={item.id}
-                    onClick={() => handleToggleListItem(selectedList.id, item.id, item.is_checked)}
-                    className="flex items-center gap-3 p-2.5 bg-slate-950 border border-slate-800/80 rounded-lg cursor-pointer hover:border-slate-700 transition"
+                    className="group flex items-center justify-between p-2.5 bg-slate-950 border border-slate-800/80 rounded-lg hover:border-slate-700 transition"
                   >
-                    {item.is_checked ? (
-                      <CheckSquare className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-                    ) : (
-                      <Square className="w-4 h-4 text-slate-500 flex-shrink-0" />
-                    )}
-                    <span
-                      className={`text-xs ${
-                        item.is_checked ? "line-through text-slate-500" : "text-slate-200"
-                      }`}
+                    <div
+                      onClick={() => handleToggleListItem(selectedList.id, item.id, item.is_checked)}
+                      className="flex items-center gap-3 flex-1 cursor-pointer"
                     >
-                      {item.item_text}
-                    </span>
+                      {item.is_checked ? (
+                        <CheckSquare className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+                      ) : (
+                        <Square className="w-4 h-4 text-slate-500 flex-shrink-0" />
+                      )}
+                      <span
+                        className={`text-xs ${
+                          item.is_checked ? "line-through text-slate-500" : "text-slate-200"
+                        }`}
+                      >
+                        {item.item_text}
+                      </span>
+                    </div>
+
+                    <button
+                      onClick={(e) => handleDeleteListItem(selectedList.id, item.id, e)}
+                      title="Remove from checklist"
+                      className="text-slate-600 hover:text-red-400 p-1 rounded hover:bg-red-500/10 opacity-0 group-hover:opacity-100 transition"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 ))
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: FAMILY EXPENSES & HOUSEHOLD FINANCE */}
+      {activeTab === "EXPENSES" && (
+        <div className="space-y-6">
+          {/* Overview Breakdown Cards */}
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+            <div className="bg-slate-900 border border-purple-500/30 rounded-xl p-4 col-span-2 md:col-span-1 bg-gradient-to-br from-purple-950/40 to-slate-900">
+              <span className="text-[10px] font-bold text-purple-400 uppercase tracking-wider block">
+                Total ({expenseSummary?.monthName || "This Month"})
+              </span>
+              <div className="text-xl font-black text-white mt-1">
+                RS {(expenseSummary?.totalAmount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}
+              </div>
+              <span className="text-[10px] text-slate-500 mt-0.5 block">
+                {familyExpenses.length} expense(s) logged
+              </span>
+            </div>
+
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+              <span className="text-[10px] font-bold text-pink-400 uppercase tracking-wider block">
+                👩 Amma (Mom)
+              </span>
+              <div className="text-lg font-bold text-white mt-1">
+                RS {(expenseSummary?.byMember.MOM || 0).toLocaleString("en-US")}
+              </div>
+              <span className="text-[10px] text-slate-500 mt-0.5 block">Medicine &amp; Personal</span>
+            </div>
+
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+              <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider block">
+                🏡 Home &amp; Bills
+              </span>
+              <div className="text-lg font-bold text-white mt-1">
+                RS {(expenseSummary?.byMember.HOME || 0).toLocaleString("en-US")}
+              </div>
+              <span className="text-[10px] text-slate-500 mt-0.5 block">Electricity, Water, Wifi</span>
+            </div>
+
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+              <span className="text-[10px] font-bold text-blue-400 uppercase tracking-wider block">
+                🧑 Me (Personal)
+              </span>
+              <div className="text-lg font-bold text-white mt-1">
+                RS {(expenseSummary?.byMember.ME || 0).toLocaleString("en-US")}
+              </div>
+              <span className="text-[10px] text-slate-500 mt-0.5 block">Food, Classes, Work</span>
+            </div>
+
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+              <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block">
+                🚛 Dad / Lorry
+              </span>
+              <div className="text-lg font-bold text-white mt-1">
+                RS {(expenseSummary?.byMember.DAD || 0).toLocaleString("en-US")}
+              </div>
+              <span className="text-[10px] text-slate-500 mt-0.5 block">Diesel, Tyres, Service</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            {/* Quick Log Form */}
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+              <div className="flex items-center gap-2 text-emerald-400 font-bold text-xs uppercase tracking-wider">
+                <Wallet className="w-4 h-4" />
+                Log Family Expense
+              </div>
+
+              <form onSubmit={handleCreateExpense} className="space-y-3">
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                    For Family Member
+                  </label>
+                  <select
+                    value={newExpenseMember}
+                    onChange={(e) => setNewExpenseMember(e.target.value as FamilyMember)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="MOM">👩 Amma (Mom)</option>
+                    <option value="HOME">🏡 Home (Groceries, Utility Bills)</option>
+                    <option value="ME">🧑 Me (Personal, Food, Classes)</option>
+                    <option value="DAD">🚛 Thaththa (Dad, Lorries, Diesel)</option>
+                    <option value="OTHER">👥 Other</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                    Amount (LKR)
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder="e.g. 4500"
+                    value={newExpenseAmount}
+                    onChange={(e) => setNewExpenseAmount(e.target.value)}
+                    required
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                    Category
+                  </label>
+                  <select
+                    value={newExpenseCategory}
+                    onChange={(e) => setNewExpenseCategory(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="Groceries & House">Groceries &amp; House (Gedara Badu)</option>
+                    <option value="Utilities & Bills">Utilities &amp; Bills (Current, Water, Wifi)</option>
+                    <option value="Medical & Health">Medical &amp; Health (Beheth)</option>
+                    <option value="Food & Dining">Food &amp; Dining (Kade, Lunch, Tea)</option>
+                    <option value="Fuel & Vehicle">Fuel &amp; Vehicle (Diesel, Petrol, Service)</option>
+                    <option value="Education">Education (Class Fees, Books)</option>
+                    <option value="General">General / Other</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                    Description / Note
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Ammata pharmacy beheth, Current bill"
+                    value={newExpenseDesc}
+                    onChange={(e) => setNewExpenseDesc(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={actionLoading}
+                  className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg flex items-center justify-center gap-2 shadow"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Save Expense
+                </button>
+              </form>
+            </div>
+
+            {/* Expenses List */}
+            <div className="md:col-span-2 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-300 uppercase tracking-wider">
+                  Logged Family Expenses ({familyExpenses.length})
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  Tip: Say _"delete last expense"_ or click 🗑️ to remove
+                </span>
+              </div>
+
+              <div className="space-y-2.5 max-h-[500px] overflow-y-auto pr-1">
+                {familyExpenses.length === 0 ? (
+                  <div className="text-center py-16 text-slate-500 text-xs italic">
+                    No family expenses logged yet. Send _"Ammata beheth 4500"_ or _"Current bill 12500"_ on WhatsApp!
+                  </div>
+                ) : (
+                  familyExpenses.map((exp) => (
+                    <div
+                      key={exp.id}
+                      className="bg-slate-950 border border-slate-800/90 rounded-xl p-3.5 flex items-center justify-between gap-3 hover:border-slate-700 transition shadow-sm"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                              exp.member === "MOM"
+                                ? "bg-pink-500/20 text-pink-300 border border-pink-500/30"
+                                : exp.member === "HOME"
+                                ? "bg-amber-500/20 text-amber-300 border border-amber-500/30"
+                                : exp.member === "DAD"
+                                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                                : "bg-blue-500/20 text-blue-300 border border-blue-500/30"
+                            }`}
+                          >
+                            {exp.member === "MOM"
+                              ? "👩 Amma"
+                              : exp.member === "HOME"
+                              ? "🏡 Home"
+                              : exp.member === "DAD"
+                              ? "🚛 Dad"
+                              : "🧑 Me"}
+                          </span>
+                          <span className="text-xs font-bold text-white">{exp.description}</span>
+                          <span className="text-[10px] text-slate-500">({exp.category})</span>
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {exp.expense_date} • Logged via WhatsApp / Portal
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <div className="text-sm font-black text-white font-mono">
+                          RS {Number(exp.amount).toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                        </div>
+                        <button
+                          onClick={(e) => handleDeleteExpense(exp.id, e)}
+                          title="Delete expense"
+                          className="p-1.5 text-slate-500 hover:text-red-400 rounded-lg hover:bg-red-500/10 transition border border-transparent hover:border-red-500/20"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
           </div>
         </div>

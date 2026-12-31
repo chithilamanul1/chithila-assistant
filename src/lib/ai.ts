@@ -239,6 +239,9 @@ export interface AssistantParsedAction {
     | "BRAIN_DUMP"
     | "EXPENSE_LOG"
     | "EXPENSE_SUMMARY"
+    | "EXPENSE_DELETE"
+    | "TASK_DELETE"
+    | "REMINDER_CANCEL"
     | "CALENDAR_SCHEDULE"
     | "MEDITATE_MODE"
     | "LIST_CHECK"
@@ -414,6 +417,29 @@ CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
   - params.expenseMember: "MOM" (if asked specifically for Amma/Mom), "DAD" (if asked for Dad), "HOME" (if asked for home bills), "ME" (if asked for own), or "ALL" (if total/overall)
   - params.expensePeriod: "TODAY" (if ada/today), "THIS_MONTH" (default), or "LAST_MONTH"
 
+- For "EXPENSE_DELETE":
+  Triggered when user asks to remove, delete, cancel, or undo an expense.
+  Examples: "delete last expense", "remove last expense", "cancel last expense", "undo expense", "wiyadam eka ain karanna", "viyadama delete karanna", "delete expense 3500", "remove 4500 expense", "kade giya wiyadama ain karanna".
+  Set "action": "EXPENSE_DELETE".
+  Extract:
+  - params.expenseAmount (number if specified)
+  - params.expenseTitle (description/text of the expense to delete)
+  - params.expenseMember (if specific member specified)
+
+- For "TASK_DELETE":
+  Triggered when user asks to delete or remove a task from their to-do list or Kanban board.
+  Examples: "delete task", "remove task", "task eka ain karanna", "task delete karanna", "delete last task", "remove task call dinesh".
+  Set "action": "TASK_DELETE".
+  Extract:
+  - params.taskTitle (name or search string of the task to delete)
+
+- For "REMINDER_CANCEL":
+  Triggered when user asks to cancel, delete, or remove a scheduled reminder.
+  Examples: "cancel reminder", "delete reminder", "reminder eka cancel karanna", "reminder eka ain karanna", "cancel reminder meeting".
+  Set "action": "REMINDER_CANCEL".
+  Extract:
+  - params.reminderTitle (name or search string of the reminder to cancel)
+
 - For "CONVERSATIONAL_REPLY":
   Triggered for greetings, chatting, or casual remarks (e.g. "machan kohomada", "ada palliye practice yanna tiyenwa bn", "ela", "elakiri", "oyata puluwanda mata help karanna").
   Provide a warm, friendly, Sinhala/Singlish response as a close buddy (Memorae-style) in "replyText". NEVER return a robotic menu!
@@ -538,7 +564,7 @@ CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
 
 Analyze the message and classify the intent into strict JSON with the following schema:
 {
-  "action": "CREATE_PASS" | "SAVE_DRIVER" | "SERANEX_PROPOSAL" | "SERANEX_RECEIPT" | "SERANEX_INVOICE" | "CHITHILA_INVOICE" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "TEAM_REMINDERS" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "LIST_CHECK" | "LIST_CLEAR" | "TASK_ADD" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "BRAIN_DUMP" | "EXPENSE_LOG" | "EXPENSE_SUMMARY" | "CALENDAR_SCHEDULE" | "MEDITATE_MODE" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
+  "action": "CREATE_PASS" | "SAVE_DRIVER" | "SERANEX_PROPOSAL" | "SERANEX_RECEIPT" | "SERANEX_INVOICE" | "CHITHILA_INVOICE" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "TEAM_REMINDERS" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "LIST_CHECK" | "LIST_CLEAR" | "TASK_ADD" | "TASK_DELETE" | "REMINDER_CANCEL" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "BRAIN_DUMP" | "EXPENSE_LOG" | "EXPENSE_SUMMARY" | "EXPENSE_DELETE" | "CALENDAR_SCHEDULE" | "MEDITATE_MODE" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
   "confidence": number between 0 and 1,
   "params": {
     "driverName": string | null,

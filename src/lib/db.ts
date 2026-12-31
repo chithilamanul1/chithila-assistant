@@ -4495,6 +4495,48 @@ export async function listUserReminders(userIdOrPhone: string): Promise<Reminder
   );
 }
 
+export async function deleteReminder(reminderId: string): Promise<ReminderRecord | null> {
+  const pg = getPgPool();
+  let deleted: ReminderRecord | null = null;
+  if (pg) {
+    try {
+      const res = await pg.query("DELETE FROM reminders WHERE id = $1 RETURNING *", [reminderId]);
+      if (res.rows.length) {
+        deleted = res.rows[0];
+      }
+    } catch (err) {
+      console.warn("Postgres deleteReminder error:", err);
+    }
+  }
+
+  await mutateLocalStore((store) => {
+    store.reminders = store.reminders || [];
+    const idx = store.reminders.findIndex((r) => r.id === reminderId);
+    if (idx >= 0) {
+      const [removed] = store.reminders.splice(idx, 1);
+      if (!deleted) deleted = removed;
+    }
+  });
+
+  return deleted;
+}
+
+export async function cancelReminderByTitle(ownerId: string, titleQuery?: string): Promise<ReminderRecord | null> {
+  const reminders = await listUserReminders(ownerId);
+  const pending = reminders.filter((r) => r.status === "PENDING" || r.status === "NOTIFIED");
+  if (!pending.length) return null;
+  let target: ReminderRecord | undefined;
+  if (titleQuery?.trim()) {
+    const q = titleQuery.toLowerCase().trim();
+    target = pending.find((r) => r.title.toLowerCase().includes(q));
+  }
+  if (!target) {
+    target = pending[0];
+  }
+  await updateReminderStatus(target.id, "CANCELLED");
+  return target;
+}
+
 export async function createMemory(
   params: Omit<MemoryRecord, "id" | "created_at" | "updated_at">
 ): Promise<MemoryRecord> {
@@ -4700,6 +4742,25 @@ export async function listAllMemories(ownerId?: string): Promise<MemoryRecord[]>
   );
 }
 
+export async function deleteMemory(memoryId: string): Promise<boolean> {
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      await pg.query("DELETE FROM memories WHERE id = $1", [memoryId]);
+    } catch {}
+  }
+  let deleted = false;
+  await mutateLocalStore((store) => {
+    store.memories = store.memories || [];
+    const idx = store.memories.findIndex((m) => m.id === memoryId);
+    if (idx >= 0) {
+      store.memories.splice(idx, 1);
+      deleted = true;
+    }
+  });
+  return deleted;
+}
+
 export async function listAllLists(ownerId: string): Promise<UserListRecord[]> {
   const store = await readLocalStore();
   return (store.user_lists || []).filter((l) => l.owner_id === ownerId || l.is_shared);
@@ -4741,6 +4802,49 @@ export async function updateTaskColumn(taskId: string, columnStatus: KanbanColum
       task.updated_at = new Date().toISOString();
     }
   });
+}
+
+export async function deleteListItem(listId: string, itemId: string): Promise<boolean> {
+  let deleted = false;
+  await mutateLocalStore((store) => {
+    store.user_lists = store.user_lists || [];
+    const list = store.user_lists.find((l) => l.id === listId);
+    if (list && list.items) {
+      const idx = list.items.findIndex((i) => i.id === itemId);
+      if (idx >= 0) {
+        list.items.splice(idx, 1);
+        deleted = true;
+      }
+    }
+  });
+  return deleted;
+}
+
+export async function deleteUserTask(taskId: string): Promise<UserTaskRecord | null> {
+  let deleted: UserTaskRecord | null = null;
+  await mutateLocalStore((store) => {
+    store.user_tasks = store.user_tasks || [];
+    const idx = store.user_tasks.findIndex((t) => t.id === taskId);
+    if (idx >= 0) {
+      const [removed] = store.user_tasks.splice(idx, 1);
+      deleted = removed;
+    }
+  });
+  return deleted;
+}
+
+export async function deleteUserTaskByTitle(ownerId: string, titleQuery?: string): Promise<UserTaskRecord | null> {
+  const tasks = await listUserTasks(ownerId);
+  if (!tasks.length) return null;
+  let target: UserTaskRecord | undefined;
+  if (titleQuery?.trim()) {
+    const q = titleQuery.toLowerCase().trim();
+    target = tasks.find((t) => t.title.toLowerCase().includes(q));
+  }
+  if (!target) {
+    target = tasks[0];
+  }
+  return await deleteUserTask(target.id);
 }
 
 // ============================================================================
@@ -4868,6 +4972,71 @@ export async function listFamilyExpenses(params?: {
   }
 
   return expenses;
+}
+
+export async function deleteFamilyExpense(id: string): Promise<FamilyExpenseRecord | null> {
+  const pg = getPgPool();
+  let deletedRecord: FamilyExpenseRecord | null = null;
+  if (pg) {
+    try {
+      const res = await pg.query("DELETE FROM family_expenses WHERE id = $1 RETURNING *", [id]);
+      if (res.rows && res.rows.length > 0) {
+        const r = res.rows[0];
+        deletedRecord = {
+          id: r.id,
+          owner_id: r.owner_id,
+          member: r.member as FamilyMember,
+          amount: Number(r.amount) || 0,
+          category: r.category,
+          description: r.description,
+          expense_date: r.expense_date instanceof Date ? r.expense_date.toISOString().slice(0, 10) : String(r.expense_date),
+          created_at: r.created_at,
+          updated_at: r.updated_at,
+        };
+      }
+    } catch (err) {
+      console.warn("[Postgres deleteFamilyExpense error]", err);
+    }
+  }
+
+  await mutateLocalStore((store) => {
+    store.family_expenses = store.family_expenses || [];
+    const idx = store.family_expenses.findIndex((e) => e.id === id);
+    if (idx >= 0) {
+      const [removed] = store.family_expenses.splice(idx, 1);
+      if (!deletedRecord) deletedRecord = removed;
+    }
+  });
+
+  return deletedRecord;
+}
+
+export async function deleteLatestFamilyExpense(params?: {
+  ownerId?: string;
+  member?: FamilyMember | "ALL";
+  amount?: number;
+  descriptionQuery?: string;
+}): Promise<FamilyExpenseRecord | null> {
+  const expenses = await listFamilyExpenses({ limit: 50 });
+  if (!expenses.length) return null;
+
+  let target: FamilyExpenseRecord | undefined;
+
+  if (params?.amount) {
+    target = expenses.find((e) => Math.abs(e.amount - params.amount!) < 1);
+  } else if (params?.descriptionQuery) {
+    const q = params.descriptionQuery.toLowerCase().trim();
+    target = expenses.find((e) => e.description.toLowerCase().includes(q) || e.category.toLowerCase().includes(q));
+  } else if (params?.member && params.member !== "ALL") {
+    target = expenses.find((e) => e.member === params.member);
+  } else {
+    target = expenses[0]; // Most recent expense
+  }
+
+  if (target) {
+    return await deleteFamilyExpense(target.id);
+  }
+  return null;
 }
 
 export async function getFamilyExpenseMonthlySummary(params?: {
