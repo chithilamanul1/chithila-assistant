@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
-import { handleInboundWhatsAppMessage } from "@/lib/whatsappAssistant";
+import { handleInboundWhatsAppMessage, isAllowlistedSender } from "@/lib/whatsappAssistant";
 import { downloadEvolutionMediaBase64, sendEvolutionWhatsApp } from "@/lib/evolution";
 import { transcribeSinhalaAudio } from "@/lib/audioTranscription";
 import { processInboundWhatsAppPhoto } from "@/lib/visionAssistant";
 import { runReminderWatchdog } from "@/lib/secondBrain";
 import { saveStoredFile } from "@/lib/storage";
-import { createMemory } from "@/lib/db";
+import { createMemory, isWaMessageDuplicate, recordWaMessage } from "@/lib/db";
+import { canonicalSriLankaNumber } from "@/lib/notify";
 
 export async function GET() {
   return NextResponse.json({
@@ -83,6 +84,23 @@ export async function POST(request: Request) {
 
     const replyTarget = remoteJid.endsWith("@lid") ? remoteJid : senderPhone;
     const messageId = key.id || data.id || `wa-${Date.now()}`;
+
+    // Canonicalize phone and STRICTLY verify allowlist BEFORE downloading any media,
+    // running AI/vision/STT, or sending ANY reply — prevents spamming random contacts!
+    const canonicalSender = canonicalSriLankaNumber(senderPhone) || senderPhone.replace(/\D/g, "");
+    const { authorized, user: allowedUser, isMom } = await isAllowlistedSender(canonicalSender);
+    if (!authorized) {
+      console.log(`[WEBHOOK IGNORED UNAUTHORIZED] From: ${canonicalSender} (jid: ${remoteJid})`);
+      return NextResponse.json({ ok: true, ignored: "unauthorized_sender" });
+    }
+
+    // Check duplicate BEFORE downloading/processing audio, images, or documents
+    if (messageId) {
+      const isDup = await isWaMessageDuplicate(messageId);
+      if (isDup) {
+        return NextResponse.json({ ok: true, ignored: "duplicate" });
+      }
+    }
 
     // Extract text from all potential Evolution message formats
     const messageObj = data.message || {};
@@ -183,9 +201,18 @@ export async function POST(request: Request) {
           contentType: photoMime,
         }).catch(() => null);
 
+        await recordWaMessage({
+          messageId,
+          remoteJid,
+          senderPhone: canonicalSender,
+          fromMe: false,
+          body: incomingText || `[Photo] ${photoFileName}`,
+          rawPayload: payload,
+        }).catch(() => {});
+
         const photoReply = await processInboundWhatsAppPhoto({
-          userIdOrPhone: senderPhone,
-          userName: "Chithila Personnel",
+          userIdOrPhone: canonicalSender,
+          userName: isMom ? "Mom" : (allowedUser?.full_name || "Chithila"),
           base64Image: media.base64,
           mimeType: photoMime,
           caption: incomingText,
@@ -221,8 +248,17 @@ export async function POST(request: Request) {
           contentType: docMimeType,
         }).catch(() => null);
 
+        await recordWaMessage({
+          messageId,
+          remoteJid,
+          senderPhone: canonicalSender,
+          fromMe: false,
+          body: incomingText || `[Document] ${docFileName}`,
+          rawPayload: payload,
+        }).catch(() => {});
+
         await createMemory({
-          owner_id: senderPhone,
+          owner_id: canonicalSender,
           source_type: "PDF",
           content_text: incomingText ? `Document: ${docFileName} - ${incomingText}` : `Document: ${docFileName}`,
           media_path: saved?.storagePath || null,
@@ -232,6 +268,7 @@ export async function POST(request: Request) {
             isDocument: true,
             caption: incomingText,
           },
+          is_shared: true,
           is_archived: false,
         });
 

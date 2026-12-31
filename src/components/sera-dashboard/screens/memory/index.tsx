@@ -40,30 +40,59 @@ export default function MemoryScreen(props: Props) {
       const data = await res.json()
       if (data?.memories && Array.isArray(data.memories)) {
         const mapped: Memory[] = data.memories.map(
-          (m: { id: string; content_text: string; source_type?: string; summary?: string; created_at?: string }) => {
+          (m: {
+            id: string
+            content_text: string
+            source_type?: string
+            source_url?: string | null
+            media_path?: string | null
+            summary?: string | null
+            extracted_metadata?: Record<string, unknown>
+            created_at?: string
+          }) => {
+            const meta = (m.extracted_metadata || {}) as Record<string, unknown>
+            const metaKind = String(meta.kind || '').toLowerCase()
             const rawCategory = (m.summary || '').replace(/[\[\]]/g, '').toLowerCase()
             const src = (m.source_type || '').toLowerCase()
-            const kind: Kind = ['photo', 'link', 'document', 'note'].includes(rawCategory)
-              ? (rawCategory as Kind)
-              : src === 'pdf'
-                ? 'document'
-                : src === 'image'
-                  ? 'photo'
-                  : 'note'
-            return {
-              id: m.id,
-              kind,
-              title: m.content_text,
-              body: m.summary || '',
-              topic: /lorry|wp|pass|po\b|hayleys|bandara|diesel/i.test(m.content_text)
+            const kind: Kind = ['photo', 'link', 'document', 'note'].includes(metaKind)
+              ? (metaKind as Kind)
+              : ['photo', 'link', 'document', 'note'].includes(rawCategory)
+                ? (rawCategory as Kind)
+                : src === 'pdf'
+                  ? 'document'
+                  : src === 'image'
+                    ? 'photo'
+                    : src === 'link'
+                      ? 'link'
+                      : 'note'
+            const cleanBody =
+              m.summary && !/^\[(photo|document|link|note)\]$/i.test(m.summary.trim()) ? m.summary : ''
+            const fileName = String(meta.fileName || (m.media_path ? m.media_path.split('/').pop() : '') || 'file')
+            const file = m.media_path
+              ? { name: fileName, url: `/api/files?path=${encodeURIComponent(m.media_path)}` }
+              : undefined
+            const topic =
+              String(meta.topic || '').trim() ||
+              (/lorry|wp|pass|po\b|hayleys|bandara|diesel/i.test(m.content_text)
                 ? 'Lorry'
                 : /hnb|bank|account|invoice|bill|seranex/i.test(m.content_text)
                   ? 'Work'
                   : /amma|mom|medicine|doctor/i.test(m.content_text)
                     ? 'Health'
-                    : 'Home',
+                    : 'Home')
+
+            return {
+              id: m.id,
+              kind,
+              title: m.content_text,
+              body: cleanBody,
+              topic,
               savedOn: m.created_at ? String(m.created_at).slice(0, 10) : TODAY,
-              favourite: false,
+              favourite: Boolean(meta.favourite),
+              url: m.source_url || undefined,
+              file,
+              mediaPath: m.media_path || undefined,
+              keywords: meta.keywords ? String(meta.keywords) : undefined,
             }
           }
         )
@@ -104,25 +133,50 @@ export default function MemoryScreen(props: Props) {
     setFavourites(false)
   }
   const save = async (item: Memory) => {
-    const isNew = !items.some((other) => other.id === item.id)
+    const isNew = !items.some((other) => other.id === item.id) || item.id.startsWith('memory-')
     setItems(isNew ? [item, ...items] : items.map((other) => (other.id === item.id ? item : other)))
     setDialog(null)
     if (isNew) {
       clear()
       setTab('saved')
-      try {
-        await fetch('/api/brain', {
+    }
+    try {
+      if (item.rawFile) {
+        const form = new FormData()
+        form.append('action', isNew ? 'CREATE_MEMORY' : 'UPDATE_MEMORY')
+        if (!isNew) form.append('memoryId', item.id)
+        form.append('text', item.title)
+        form.append('body', item.body || '')
+        form.append('category', item.kind)
+        form.append('topic', item.topic || 'Home')
+        if (item.url) form.append('url', item.url)
+        if (item.keywords) form.append('keywords', item.keywords)
+        form.append('favourite', String(Boolean(item.favourite)))
+        form.append('file', item.rawFile)
+        const res = await fetch('/api/brain', { method: 'POST', body: form })
+        if (!res.ok) throw new Error('Failed uploading memory file')
+      } else {
+        const res = await fetch('/api/brain', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            action: 'CREATE_MEMORY',
+            action: isNew ? 'CREATE_MEMORY' : 'UPDATE_MEMORY',
+            ...(!isNew ? { memoryId: item.id } : {}),
             text: item.title,
+            body: item.body || '',
             category: item.kind,
+            topic: item.topic || 'Home',
+            url: item.url || null,
+            keywords: item.keywords || '',
+            favourite: Boolean(item.favourite),
           }),
         })
-      } catch (err) {
-        console.warn('Failed to save memory to backend:', err)
+        if (!res.ok) throw new Error('Failed saving memory')
       }
+      await loadMemories()
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('sera:refresh'))
+    } catch (err) {
+      console.warn('Failed to save memory to backend:', err)
     }
   }
   const forget = async (item: Memory) => {
@@ -152,9 +206,23 @@ export default function MemoryScreen(props: Props) {
       <MemoryCard
         item={item}
         onOpen={() => setDialog({ mode: 'view', id: item.id })}
-        onFavourite={() =>
-          setItems(items.map((other) => (other.id === item.id ? { ...other, favourite: !other.favourite } : other)))
-        }
+        onFavourite={async () => {
+          const nextFav = !item.favourite
+          setItems(items.map((other) => (other.id === item.id ? { ...other, favourite: nextFav } : other)))
+          try {
+            await fetch('/api/brain', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'UPDATE_MEMORY',
+                memoryId: item.id,
+                category: item.kind,
+                topic: item.topic,
+                favourite: nextFav,
+              }),
+            })
+          } catch {}
+        }}
       />
     </li>
   )

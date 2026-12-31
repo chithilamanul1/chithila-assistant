@@ -59,8 +59,7 @@ export const NAV_SECTIONS: { label?: string; items: NavItem[] }[] = [
   {
     label: 'People & fleet',
     items: [
-      { route: '/friends', label: 'Friends', icon: UsersIcon },
-      { route: '/team', label: 'Team & Fleet', icon: BadgeCheckIcon },
+      { route: '/team', label: 'Friends & Team', icon: UsersIcon },
       { route: '/passes', label: 'Air Force Passes', icon: ShieldCheckIcon },
     ],
   },
@@ -81,8 +80,8 @@ export const PLACEHOLDERS: Record<Route, string> = {
   '/lists': `Ask ${BOT_NAME} to start a list`,
   '/expenses': `Log, delete, or clear expenses`,
   '/memory': `Ask ${BOT_NAME} about something you saved`,
-  '/friends': `Tell ${BOT_NAME} who to add`,
-  '/team': `Ask ${BOT_NAME} about a PO or a driver`,
+  '/friends': `Tell ${BOT_NAME} who to add or remind`,
+  '/team': `Message a friend, driver, or check a PO`,
   '/passes': `Ask ${BOT_NAME} for a gate pass`,
   '/master': `Ask ${BOT_NAME} what she can do`,
 }

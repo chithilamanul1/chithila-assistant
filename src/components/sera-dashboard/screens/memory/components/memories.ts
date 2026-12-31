@@ -13,6 +13,10 @@ export type Memory = {
   favourite: boolean
   url?: string
   file?: { name: string; url: string }
+  /** Raw browser File object sent to the backend on save. */
+  rawFile?: File
+  /** Persistent server storage path (e.g. memories/...). */
+  mediaPath?: string
   /** Other words someone might remember it by. */
   keywords?: string
   /** Chosen to stay, in Cleanup. */

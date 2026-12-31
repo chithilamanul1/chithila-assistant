@@ -51,6 +51,7 @@ import type {
   UserTimetableRecord,
   TimetableSlot,
   TimetableCategory,
+  FriendContactRecord,
 } from "./types";
 
 interface LocalStore {
@@ -81,6 +82,7 @@ interface LocalStore {
   habit_logs?: HabitLogRecord[];
   autopilot_rules?: AutopilotRuleRecord[];
   user_timetables?: UserTimetableRecord[];
+  friends?: FriendContactRecord[];
 }
 
 export const DEFAULT_CLIENT_PROFILES: ClientProfile[] = [
@@ -4573,6 +4575,7 @@ export async function createMemory(
     extracted_metadata: params.extracted_metadata || {},
     source_url: params.source_url ?? null,
     media_path: params.media_path ?? null,
+    is_shared: params.is_shared ?? true,
     is_archived: Boolean(params.is_archived),
     created_at: now,
     updated_at: now,
@@ -4614,34 +4617,154 @@ export async function createMemory(
   return record;
 }
 
-export async function searchMemories(ownerId: string, query: string): Promise<MemoryRecord[]> {
-  const stopWords = new Set([
-    "what", "is", "my", "the", "a", "an", "where", "who", "when", "why", "how", "tell", "show", "did", "we", "for",
-    "eka", "mokakda", "monawada", "monada", "kiyanna", "kiyapan", "mata", "mage", "ko", "thiyenne",
-    "මගේ", "මට", "මොකක්ද", "මොනවද", "කියන්න", "කෝ", "තියෙන්නේ",
-  ]);
+async function resolveOwnerAliases(ownerIdOrPhone: string): Promise<Set<string>> {
+  const aliases = new Set<string>();
+  const raw = (ownerIdOrPhone || "").trim();
+  if (!raw) return aliases;
+  aliases.add(raw);
+
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length >= 9) {
+    const tail9 = digits.slice(-9);
+    aliases.add(digits);
+    aliases.add(`94${tail9}`);
+    aliases.add(`0${tail9}`);
+  }
+
+  try {
+    const store = await readLocalStore();
+    for (const u of store.users || []) {
+      const uPhoneDigits = (u.phone || "").replace(/\D/g, "");
+      const phoneMatches =
+        digits.length >= 9 &&
+        uPhoneDigits.length >= 9 &&
+        uPhoneDigits.slice(-9) === digits.slice(-9);
+      const idMatches = u.id === raw || u.username === raw;
+      if (idMatches || phoneMatches) {
+        aliases.add(u.id);
+        if (u.username) aliases.add(u.username);
+        if (uPhoneDigits.length >= 9) {
+          aliases.add(uPhoneDigits);
+          aliases.add(`94${uPhoneDigits.slice(-9)}`);
+          aliases.add(`0${uPhoneDigits.slice(-9)}`);
+        }
+        if (u.role === "ADMIN") {
+          aliases.add("admin");
+        }
+      }
+    }
+  } catch {
+    // keep raw/digit aliases
+  }
+
+  return aliases;
+}
+
+export async function updateMemory(
+  memoryId: string,
+  patch: Partial<Pick<MemoryRecord, "content_text" | "summary" | "source_type" | "source_url" | "media_path" | "extracted_metadata" | "is_archived">>
+): Promise<MemoryRecord | null> {
+  const now = new Date().toISOString();
+  let updated: MemoryRecord | null = null;
+
+  await mutateLocalStore((store) => {
+    store.memories = store.memories || [];
+    const idx = store.memories.findIndex((m) => m.id === memoryId);
+    if (idx >= 0) {
+      store.memories[idx] = {
+        ...store.memories[idx],
+        ...patch,
+        updated_at: now,
+      };
+      updated = store.memories[idx];
+    }
+  });
+
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      const fields: string[] = ["updated_at = $2"];
+      const vals: unknown[] = [memoryId, now];
+      const add = (col: string, val: unknown) => {
+        vals.push(val);
+        fields.push(`${col} = $${vals.length}`);
+      };
+      if (patch.content_text !== undefined) add("content_text", patch.content_text);
+      if (patch.summary !== undefined) add("summary", patch.summary);
+      if (patch.source_type !== undefined) add("source_type", patch.source_type);
+      if (patch.source_url !== undefined) add("source_url", patch.source_url);
+      if (patch.media_path !== undefined) add("media_path", patch.media_path);
+      if (patch.extracted_metadata !== undefined) add("extracted_metadata", JSON.stringify(patch.extracted_metadata));
+      if (patch.is_archived !== undefined) add("is_archived", patch.is_archived);
+      await pg.query(`UPDATE memories SET ${fields.join(", ")} WHERE id = $1`, vals);
+    } catch (err) {
+      console.warn("Postgres updateMemory error:", err);
+    }
+  }
+
+  return updated;
+}
+
+const MEMORY_STOP_WORDS = new Set([
+  "what", "is", "are", "my", "me", "the", "a", "an", "where", "who", "when", "why", "how",
+  "tell", "show", "give", "send", "get", "fetch", "find", "saved", "stored", "did", "we", "for",
+  "of", "in", "on", "to", "that", "this", "it", "please", "can", "you", "have", "about",
+  "image", "photo", "pic", "picture", "file", "doc", "document", "pdf",
+  "eka", "ekak", "mokakda", "monawada", "monada", "kiyanna", "kiyapan", "mata", "mage",
+  "ko", "thiyenne", "ewanna", "evanna", "denna", "deepan", "pennanna",
+  "මගේ", "මට", "මොකක්ද", "මොනවද", "කියන්න", "කෝ", "තියෙන්නේ", "එවන්න", "දෙන්න", "පින්තූරය", "පොටෝ",
+]);
+
+function extractMemoryTokens(query: string): string[] {
   const rawTerms = query
     .toLowerCase()
     .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ")
     .split(/\s+/)
     .filter(Boolean);
-  const filteredTerms = rawTerms.filter((w) => w.length > 1 && !stopWords.has(w));
-  const terms = filteredTerms.length > 0 ? filteredTerms : rawTerms;
+  const filtered = rawTerms.filter((w) => w.length > 1 && !MEMORY_STOP_WORDS.has(w));
+  return filtered.length > 0 ? filtered : rawTerms.filter((w) => w.length > 0);
+}
+
+function getMemorySearchableText(m: MemoryRecord): string {
+  const meta = (m.extracted_metadata || {}) as Record<string, unknown>;
+  return [
+    m.content_text || "",
+    m.summary || "",
+    m.source_url || "",
+    String(meta.fileName || ""),
+    String(meta.topic || ""),
+    String(meta.keywords || ""),
+    String(meta.caption || ""),
+  ]
+    .join(" ")
+    .toLowerCase();
+}
+
+export async function searchMemories(ownerId: string, query: string): Promise<MemoryRecord[]> {
+  const terms = extractMemoryTokens(query);
   if (terms.length === 0) return [];
 
-  const store = await readLocalStore();
-  const matched = (store.memories || []).filter((m) => {
-    if ((m.owner_id !== ownerId && !m.is_shared && ownerId !== "all") || m.is_archived) return false;
-    const text = `${m.content_text} ${m.summary || ""}`.toLowerCase();
+  const [aliases, allMemories] = await Promise.all([
+    resolveOwnerAliases(ownerId),
+    listAllMemories(),
+  ]);
+
+  const isGlobalLookup = ownerId === "all";
+  const matched = allMemories.filter((m) => {
+    if (m.is_archived) return false;
+    const ownerMatches = isGlobalLookup || Boolean(m.is_shared) || aliases.has(m.owner_id);
+    if (!ownerMatches) return false;
+    const text = getMemorySearchableText(m);
     return terms.some((t) => text.includes(t));
   });
 
   return matched.sort((a, b) => {
-    const aText = `${a.content_text} ${a.summary || ""}`.toLowerCase();
-    const bText = `${b.content_text} ${b.summary || ""}`.toLowerCase();
-    const aScore = terms.filter((t) => aText.includes(t)).length;
-    const bScore = terms.filter((t) => bText.includes(t)).length;
-    return bScore - aScore;
+    const aText = getMemorySearchableText(a);
+    const bText = getMemorySearchableText(b);
+    const aScore = terms.filter((t) => aText.includes(t)).length * 10 + (a.media_path ? 2 : 0);
+    const bScore = terms.filter((t) => bText.includes(t)).length * 10 + (b.media_path ? 2 : 0);
+    if (bScore !== aScore) return bScore - aScore;
+    return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
   });
 }
 
@@ -4754,17 +4877,65 @@ export async function listUserTasks(
   ownerId: string,
   columnStatus?: KanbanColumnStatus
 ): Promise<UserTaskRecord[]> {
-  const store = await readLocalStore();
+  const [store, aliases] = await Promise.all([readLocalStore(), resolveOwnerAliases(ownerId)]);
   return (store.user_tasks || []).filter(
-    (t) => t.owner_id === ownerId && (!columnStatus || t.column_status === columnStatus)
+    (t) => aliases.has(t.owner_id) && (!columnStatus || t.column_status === columnStatus)
   );
 }
 
 export async function listAllMemories(ownerId?: string): Promise<MemoryRecord[]> {
+  const byId = new Map<string, MemoryRecord>();
+
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      const res = await pg.query(
+        `SELECT * FROM memories WHERE COALESCE(is_archived, false) = false ORDER BY created_at DESC LIMIT 500`
+      );
+      for (const r of res.rows || []) {
+        let meta: Record<string, unknown> = {};
+        if (r.extracted_metadata) {
+          meta =
+            typeof r.extracted_metadata === "string"
+              ? JSON.parse(r.extracted_metadata)
+              : (r.extracted_metadata as Record<string, unknown>);
+        }
+        byId.set(r.id, {
+          id: r.id,
+          owner_id: r.owner_id,
+          bubble_id: r.bubble_id ?? null,
+          source_type: r.source_type || "TEXT",
+          content_text: r.content_text,
+          summary: r.summary ?? null,
+          extracted_metadata: meta,
+          source_url: r.source_url ?? null,
+          media_path: r.media_path ?? null,
+          is_shared: Boolean(r.is_shared),
+          is_archived: Boolean(r.is_archived),
+          created_at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+          updated_at: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
+        });
+      }
+    } catch (err) {
+      console.warn("[Postgres listAllMemories fallback to local]", err);
+    }
+  }
+
   const store = await readLocalStore();
-  return (store.memories || []).filter(
-    (m) => (!ownerId || m.owner_id === ownerId) && !m.is_archived
+  for (const m of store.memories || []) {
+    if (m.is_archived) continue;
+    if (!byId.has(m.id)) {
+      byId.set(m.id, m);
+    }
+  }
+
+  const merged = Array.from(byId.values()).sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
   );
+
+  if (!ownerId) return merged;
+  const aliases = await resolveOwnerAliases(ownerId);
+  return merged.filter((m) => aliases.has(m.owner_id) || Boolean(m.is_shared));
 }
 
 export async function findLatestMemoryWithMedia(params: {
@@ -4772,80 +4943,68 @@ export async function findLatestMemoryWithMedia(params: {
   type?: "DOCUMENT" | "IMAGE" | "RECEIPT" | "ANY";
   query?: string;
 }): Promise<MemoryRecord | null> {
-  const store = await readLocalStore();
-  const all = (store.memories || []).filter((m) => !m.is_archived && Boolean(m.media_path));
-
-  // Sort newest first
-  all.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  const allMemories = await listAllMemories();
+  const all = allMemories.filter((m) => !m.is_archived && Boolean(m.media_path));
   if (all.length === 0) return null;
 
-  const q = (params.query || "").toLowerCase().trim();
   const targetType = params.type || "ANY";
+  const tokens = params.query ? extractMemoryTokens(params.query) : [];
 
-  for (const m of all) {
-    if (params.ownerId && m.owner_id !== params.ownerId) {
-      // In family setup, allow fallback if single-family device
-    }
-
-    const text = (m.content_text || "").toLowerCase();
-    const fileName = ((m.extracted_metadata?.fileName as string) || "").toLowerCase();
+  const matchesType = (m: MemoryRecord) => {
+    const text = getMemorySearchableText(m);
+    const fileName = String((m.extracted_metadata as Record<string, unknown>)?.fileName || "").toLowerCase();
     const isDoc =
       m.source_type === "PDF" ||
-      Boolean(m.extracted_metadata?.isDocument) ||
-      fileName.endsWith(".pdf") ||
-      fileName.endsWith(".doc") ||
-      fileName.endsWith(".docx");
+      Boolean((m.extracted_metadata as Record<string, unknown>)?.isDocument) ||
+      /\.(pdf|doc|docx|xls|xlsx)$/.test(fileName);
     const isReceipt =
-      Boolean(m.extracted_metadata?.isReceipt) ||
-      text.includes("receipt") ||
-      text.includes("bill") ||
-      text.includes("invoice");
+      Boolean((m.extracted_metadata as Record<string, unknown>)?.isReceipt) ||
+      /receipt|bill|invoice/.test(text);
     const isImg =
       m.source_type === "IMAGE" ||
-      fileName.endsWith(".jpg") ||
-      fileName.endsWith(".jpeg") ||
-      fileName.endsWith(".png") ||
-      fileName.endsWith(".webp");
+      Boolean((m.extracted_metadata as Record<string, unknown>)?.isImage) ||
+      /\.(jpg|jpeg|png|webp|gif)$/.test(fileName);
 
-    if (targetType === "DOCUMENT" && !isDoc && !isReceipt) continue;
-    if (targetType === "RECEIPT" && !isReceipt) continue;
-    if (targetType === "IMAGE" && !isImg && !isReceipt) continue;
+    if (targetType === "DOCUMENT") return isDoc || isReceipt;
+    if (targetType === "RECEIPT") return isReceipt;
+    if (targetType === "IMAGE") return isImg || isReceipt;
+    return true;
+  };
 
-    if (!q) return m;
+  if (tokens.length > 0) {
+    // Score by keyword hits across title/summary/fileName/topic/keywords
+    const scored = all
+      .filter((m) => matchesType(m) || targetType === "ANY")
+      .map((m) => {
+        const text = getMemorySearchableText(m);
+        const hits = tokens.filter((t) => text.includes(t)).length;
+        return { m, hits, typeOk: matchesType(m) ? 1 : 0 };
+      })
+      .filter((x) => x.hits > 0)
+      .sort(
+        (a, b) =>
+          b.hits - a.hits ||
+          b.typeOk - a.typeOk ||
+          new Date(b.m.created_at).getTime() - new Date(a.m.created_at).getTime()
+      );
 
-    if (text.includes(q) || fileName.includes(q)) {
-      return m;
-    }
+    if (scored.length > 0) return scored[0].m;
+
+    // Also allow any media memory whose title matches tokens even if type hint was slightly off
+    const anyScored = all
+      .map((m) => ({
+        m,
+        hits: tokens.filter((t) => getMemorySearchableText(m).includes(t)).length,
+      }))
+      .filter((x) => x.hits > 0)
+      .sort((a, b) => b.hits - a.hits);
+
+    if (anyScored.length > 0) return anyScored[0].m;
+    return null;
   }
 
-  // Fallback to newest item matching the requested type
-  for (const m of all) {
-    const text = (m.content_text || "").toLowerCase();
-    const fileName = ((m.extracted_metadata?.fileName as string) || "").toLowerCase();
-    const isDoc =
-      m.source_type === "PDF" ||
-      Boolean(m.extracted_metadata?.isDocument) ||
-      fileName.endsWith(".pdf") ||
-      fileName.endsWith(".doc") ||
-      fileName.endsWith(".docx");
-    const isReceipt =
-      Boolean(m.extracted_metadata?.isReceipt) ||
-      text.includes("receipt") ||
-      text.includes("bill") ||
-      text.includes("invoice");
-    const isImg =
-      m.source_type === "IMAGE" ||
-      fileName.endsWith(".jpg") ||
-      fileName.endsWith(".jpeg") ||
-      fileName.endsWith(".png") ||
-      fileName.endsWith(".webp");
-
-    if (targetType === "DOCUMENT" && (isDoc || isReceipt)) return m;
-    if (targetType === "RECEIPT" && isReceipt) return m;
-    if (targetType === "IMAGE" && (isImg || isReceipt)) return m;
-  }
-
-  return all[0] || null;
+  // No specific query: return newest item matching the requested type
+  return all.find(matchesType) || all[0] || null;
 }
 
 export async function deleteMemory(memoryId: string): Promise<boolean> {
@@ -4868,8 +5027,8 @@ export async function deleteMemory(memoryId: string): Promise<boolean> {
 }
 
 export async function listAllLists(ownerId: string): Promise<UserListRecord[]> {
-  const store = await readLocalStore();
-  return (store.user_lists || []).filter((l) => l.owner_id === ownerId || l.is_shared);
+  const [store, aliases] = await Promise.all([readLocalStore(), resolveOwnerAliases(ownerId)]);
+  return (store.user_lists || []).filter((l) => aliases.has(l.owner_id) || l.is_shared);
 }
 
 export async function toggleListItem(listId: string, itemId: string, isChecked: boolean): Promise<void> {
@@ -5851,6 +6010,65 @@ export async function deleteUserTimetable(id: string): Promise<boolean> {
     return true;
   }
   return false;
+}
+
+// =============================================================
+// FRIENDS & TEAM CONTACTS (Unified People & Fleet Directory)
+// =============================================================
+
+export async function listFriends(): Promise<FriendContactRecord[]> {
+  const store = await readLocalStore();
+  const list = store.friends || [];
+  return [...list].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function createFriend(params: {
+  owner_id: string;
+  name: string;
+  phone: string;
+  group?: FriendContactRecord["group"];
+  notes?: string | null;
+}): Promise<FriendContactRecord> {
+  const record: FriendContactRecord = {
+    id: crypto.randomUUID(),
+    owner_id: params.owner_id,
+    name: params.name.trim(),
+    phone: params.phone.replace(/\D/g, ""),
+    group: params.group || "FRIEND",
+    notes: params.notes?.trim() || null,
+    created_at: new Date().toISOString(),
+  };
+
+  await mutateLocalStore((store) => {
+    store.friends = store.friends || [];
+    const existingIdx = store.friends.findIndex(
+      (f) => f.phone.slice(-9) === record.phone.slice(-9) && record.phone.length >= 9
+    );
+    if (existingIdx >= 0) {
+      store.friends[existingIdx] = {
+        ...store.friends[existingIdx],
+        name: record.name,
+        phone: record.phone,
+        group: record.group,
+        notes: record.notes,
+      };
+    } else {
+      store.friends.push(record);
+    }
+  });
+
+  return record;
+}
+
+export async function deleteFriend(id: string): Promise<boolean> {
+  let removed = false;
+  await mutateLocalStore((store) => {
+    store.friends = store.friends || [];
+    const before = store.friends.length;
+    store.friends = store.friends.filter((f) => f.id !== id);
+    removed = store.friends.length < before;
+  });
+  return removed;
 }
 
 export function formatTimetableForWhatsApp(timetable: UserTimetableRecord): string {

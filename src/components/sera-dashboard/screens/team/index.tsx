@@ -2,15 +2,20 @@
 
 import React, { useCallback, useEffect, useState } from 'react'
 import {
+  BellIcon,
   CoinsIcon,
   DownloadIcon,
   FileCheck2Icon,
   FileSpreadsheetIcon,
   FileTextIcon,
+  MessageCircleIcon,
   PlusIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
+  Trash2Icon,
   TruckIcon,
+  UserPlusIcon,
+  UsersIcon,
 } from 'lucide-react'
 
 import {
@@ -20,14 +25,24 @@ import {
   Card,
   Modal,
   PageHeader,
+  SelectField,
   TabPanel,
   Tabs,
   TextField,
   type ScreenProps,
 } from '../../shared/kit'
 
-type Tab = 'pos' | 'batta' | 'invoices' | 'passes'
+type Tab = 'friends' | 'pos' | 'batta' | 'invoices' | 'passes'
 type Props = { tab?: Tab } & ScreenProps
+
+type FriendContact = {
+  id: string
+  name: string
+  phone: string
+  group: 'FAMILY' | 'FRIEND' | 'TEAM' | 'DRIVER' | 'CLIENT'
+  notes?: string | null
+  readonly?: boolean
+}
 
 type AirForcePass = {
   id: string
@@ -66,19 +81,49 @@ type BattaRecord = {
 }
 
 const TABS: { value: Tab; label: string }[] = [
+  { value: 'friends', label: 'Friends & Contacts' },
   { value: 'pos', label: 'Hayleys POs' },
   { value: 'batta', label: 'Driver Batta' },
   { value: 'invoices', label: 'Invoices' },
   { value: 'passes', label: 'SLAF Passes' },
 ]
 
-export default function Team({ tab: firstTab = 'pos', onNavigate }: Props) {
+const GROUP_BADGE: Record<FriendContact['group'], { label: string; tone?: 'green' | 'amber' | 'red' }> = {
+  FAMILY: { label: 'Family', tone: 'green' },
+  TEAM: { label: 'Team' },
+  DRIVER: { label: 'Driver', tone: 'amber' },
+  FRIEND: { label: 'Friend' },
+  CLIENT: { label: 'Client' },
+}
+
+export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
   const [tab, setTab] = useState<Tab>(firstTab)
+  const [contacts, setContacts] = useState<FriendContact[]>([])
   const [passes, setPasses] = useState<AirForcePass[]>([])
   const [pos, setPos] = useState<PORecord[]>([])
   const [battaLogs, setBattaLogs] = useState<BattaRecord[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [statusMsg, setStatusMsg] = useState<string | null>(null)
+
+  // Add Contact Modal
+  const [addContactOpen, setAddContactOpen] = useState(false)
+  const [cName, setCName] = useState('')
+  const [cPhone, setCPhone] = useState('')
+  const [cGroup, setCGroup] = useState<FriendContact['group']>('FRIEND')
+  const [cNotes, setCNotes] = useState('')
+  const [savingContact, setSavingContact] = useState(false)
+
+  // Message / Reminder Modal
+  const [activeContact, setActiveContact] = useState<FriendContact | null>(null)
+  const [actionMode, setActionMode] = useState<'message' | 'reminder'>('message')
+  const [msgBody, setMsgBody] = useState('')
+  const [remindWhen, setRemindWhen] = useState(() => {
+    const d = new Date(Date.now() + 60 * 60 * 1000)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+  })
+  const [sendingAction, setSendingAction] = useState(false)
 
   // New Pass Modal
   const [isPassModalOpen, setIsPassModalOpen] = useState(false)
@@ -94,11 +139,37 @@ export default function Team({ tab: firstTab = 'pos', onNavigate }: Props) {
     if (firstTab) setTab(firstTab)
   }, [firstTab])
 
+  useEffect(() => {
+    if (!statusMsg) return
+    const t = setTimeout(() => setStatusMsg(null), 5000)
+    return () => clearTimeout(t)
+  }, [statusMsg])
+
   const loadData = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
-      if (tab === 'passes') {
+      if (tab === 'friends') {
+        const res = await fetch('/api/friends')
+        if (!res.ok) throw new Error('Failed to load friends & team contacts')
+        const data = await res.json()
+        const saved: FriendContact[] = Array.isArray(data.friends) ? data.friends : []
+        const seenTails = new Set(saved.map((c) => c.phone.replace(/\D/g, '').slice(-9)).filter(Boolean))
+        const driverContacts: FriendContact[] = (Array.isArray(data.drivers) ? data.drivers : [])
+          .filter((d: { driver_phone?: string }) => {
+            const tail = String(d.driver_phone || '').replace(/\D/g, '').slice(-9)
+            return tail.length >= 9 && !seenTails.has(tail)
+          })
+          .map((d: { id: string; driver_name: string; driver_phone: string; default_vehicle?: string; driver_id_card?: string }) => ({
+            id: `driver-${d.id}`,
+            name: d.driver_name,
+            phone: String(d.driver_phone).replace(/\D/g, ''),
+            group: 'DRIVER' as const,
+            notes: [d.default_vehicle, d.driver_id_card].filter(Boolean).join(' • ') || null,
+            readonly: true,
+          }))
+        setContacts([...saved, ...driverContacts])
+      } else if (tab === 'passes') {
         const res = await fetch('/api/passes')
         if (!res.ok) throw new Error('Failed to load SLAF passes')
         const data = await res.json()
@@ -124,6 +195,96 @@ export default function Team({ tab: firstTab = 'pos', onNavigate }: Props) {
   useEffect(() => {
     void loadData()
   }, [loadData])
+
+  const handleAddContact = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!cName.trim() || !cPhone.trim()) return
+    try {
+      setSavingContact(true)
+      const res = await fetch('/api/friends', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'CREATE_FRIEND',
+          name: cName.trim(),
+          phone: cPhone.trim(),
+          group: cGroup,
+          notes: cNotes.trim() || undefined,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        alert(data.error || 'Failed to add contact')
+        return
+      }
+      setCName('')
+      setCPhone('')
+      setCNotes('')
+      setAddContactOpen(false)
+      setStatusMsg(`Saved ${data.friend?.name || 'contact'} to Friends & Team.`)
+      await loadData()
+    } finally {
+      setSavingContact(false)
+    }
+  }
+
+  const handleDeleteContact = async (id: string, name: string) => {
+    if (!confirm(`Remove ${name} from Friends & Team?`)) return
+    setContacts((prev) => prev.filter((c) => c.id !== id))
+    await fetch('/api/friends', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'DELETE_FRIEND', id }),
+    })
+  }
+
+  const handleSendContactAction = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!activeContact || !msgBody.trim()) return
+    try {
+      setSendingAction(true)
+      if (actionMode === 'message') {
+        const res = await fetch('/api/friends', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'SEND_MESSAGE',
+            phone: activeContact.phone,
+            message: msgBody.trim(),
+          }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok || !data.success) {
+          alert(data.error || 'Failed to send WhatsApp message')
+          return
+        }
+        setStatusMsg(`WhatsApp message sent to ${activeContact.name}.`)
+      } else {
+        const res = await fetch('/api/friends', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'SEND_REMINDER',
+            name: activeContact.name,
+            phone: activeContact.phone,
+            title: msgBody.trim(),
+            remindAt: new Date(remindWhen).toISOString(),
+          }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok || !data.success) {
+          alert(data.error || 'Failed to schedule reminder')
+          return
+        }
+        setStatusMsg(`Scheduled WhatsApp reminder for ${activeContact.name}.`)
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('sera:refresh'))
+      }
+      setMsgBody('')
+      setActiveContact(null)
+    } finally {
+      setSendingAction(false)
+    }
+  }
 
   const handleCreatePass = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -167,14 +328,18 @@ export default function Team({ tab: firstTab = 'pos', onNavigate }: Props) {
   return (
     <AppShell route={tab === 'passes' ? '/passes' : '/team'} onNavigate={onNavigate} width="wide">
       <PageHeader
-        title={tab === 'passes' ? 'Air Force Katunayake SLAF Day Passes' : 'Team & Logistics Operations'}
-        subtitle="Live fleet records, Hayleys POs, driver batta, invoices, and gate clearances."
+        title={tab === 'passes' ? 'Air Force Katunayake SLAF Day Passes' : 'Friends, Team & Fleet'}
+        subtitle="Manage friends, family, drivers, WhatsApp reminders, Hayleys POs, batta, invoices, and gate passes in one place."
         action={
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button variant="secondary" icon={RefreshCwIcon} onClick={() => void loadData()}>
               Refresh
             </Button>
-            {tab === 'passes' ? (
+            {tab === 'friends' ? (
+              <Button icon={UserPlusIcon} onClick={() => setAddContactOpen(true)}>
+                Add contact
+              </Button>
+            ) : tab === 'passes' ? (
               <Button icon={PlusIcon} onClick={() => setIsPassModalOpen(true)}>
                 Issue new pass
               </Button>
@@ -187,7 +352,13 @@ export default function Team({ tab: firstTab = 'pos', onNavigate }: Props) {
         }
       />
 
-      <Tabs label="Team section" options={TABS} value={tab} onChange={(v) => setTab(v as Tab)} className="mb-6" />
+      <Tabs label="Friends and Team section" options={TABS} value={tab} onChange={(v) => setTab(v as Tab)} className="mb-6" />
+
+      {statusMsg && (
+        <div className="mb-4 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {statusMsg}
+        </div>
+      )}
 
       {error && (
         <div className="mb-4 rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -196,6 +367,99 @@ export default function Team({ tab: firstTab = 'pos', onNavigate }: Props) {
       )}
 
       <TabPanel tab={tab}>
+        {tab === 'friends' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-ink">
+                Friends, Family &amp; Team ({contacts.length})
+              </span>
+              <Button size="sm" icon={UserPlusIcon} onClick={() => setAddContactOpen(true)}>
+                Add person
+              </Button>
+            </div>
+
+            {loading ? (
+              <Card className="p-8 text-center text-sm text-muted">Loading contacts…</Card>
+            ) : contacts.length === 0 ? (
+              <Card className="p-8 text-center">
+                <UsersIcon className="mx-auto size-10 text-accent" />
+                <h3 className="mt-3 text-base font-semibold text-ink">No friends or team contacts yet</h3>
+                <p className="mt-1 text-sm text-body">
+                  Add family members, friends, team staff, or drivers to send WhatsApp messages and scheduled reminders directly.
+                </p>
+                <div className="mt-4">
+                  <Button size="sm" icon={UserPlusIcon} onClick={() => setAddContactOpen(true)}>
+                    Add first contact
+                  </Button>
+                </div>
+              </Card>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {contacts.map((c) => {
+                  const badge = GROUP_BADGE[c.group] || GROUP_BADGE.FRIEND
+                  return (
+                    <Card key={c.id} className="flex flex-col justify-between gap-4 p-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span className="grid size-10 shrink-0 place-items-center rounded-full bg-brand-soft text-sm font-bold text-accent">
+                            {c.name.charAt(0).toUpperCase()}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-ink">{c.name}</p>
+                            <p className="truncate text-xs text-muted tabular-nums">+{c.phone}</p>
+                          </div>
+                        </div>
+                        <Badge tone={badge.tone}>{badge.label}</Badge>
+                      </div>
+
+                      {c.notes && <p className="text-xs text-body">{c.notes}</p>}
+
+                      <div className="flex items-center gap-2 border-t border-line pt-3">
+                        <Button
+                          size="sm"
+                          variant="soft"
+                          icon={MessageCircleIcon}
+                          className="flex-1"
+                          onClick={() => {
+                            setActiveContact(c)
+                            setActionMode('message')
+                            setMsgBody('')
+                          }}
+                        >
+                          Message
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={BellIcon}
+                          className="flex-1"
+                          onClick={() => {
+                            setActiveContact(c)
+                            setActionMode('reminder')
+                            setMsgBody('')
+                          }}
+                        >
+                          Remind
+                        </Button>
+                        {!c.readonly && (
+                          <button
+                            type="button"
+                            aria-label={`Delete ${c.name}`}
+                            onClick={() => void handleDeleteContact(c.id, c.name)}
+                            className="grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-field hover:text-danger"
+                          >
+                            <Trash2Icon className="size-4" />
+                          </button>
+                        )}
+                      </div>
+                    </Card>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {tab === 'passes' && (
           <div className="space-y-4">
             <div className="flex items-center justify-between">
@@ -416,6 +680,87 @@ export default function Team({ tab: firstTab = 'pos', onNavigate }: Props) {
         )}
       </TabPanel>
 
+      {/* Add Friend / Team Contact Modal */}
+      <Modal
+        open={addContactOpen}
+        onClose={() => setAddContactOpen(false)}
+        title="Add friend or team member"
+        subtitle="Save a contact so Sera can message or remind them on WhatsApp."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setAddContactOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={handleAddContact} disabled={savingContact || !cName.trim() || !cPhone.trim()}>
+              {savingContact ? 'Saving…' : 'Save contact'}
+            </Button>
+          </>
+        }
+      >
+        <form onSubmit={handleAddContact} className="space-y-4">
+          <TextField label="Name" value={cName} onChange={(e) => setCName(e.target.value)} required placeholder="e.g. Ammi, Bandara, Kasun" />
+          <div className="grid gap-3 sm:grid-cols-2">
+            <TextField label="WhatsApp Number" value={cPhone} onChange={(e) => setCPhone(e.target.value)} required placeholder="0774139621" />
+            <SelectField label="Group" value={cGroup} onChange={(e) => setCGroup(e.target.value as FriendContact['group'])}>
+              <option value="FAMILY">Family</option>
+              <option value="FRIEND">Friend</option>
+              <option value="TEAM">Team</option>
+              <option value="DRIVER">Driver</option>
+              <option value="CLIENT">Client</option>
+            </SelectField>
+          </div>
+          <TextField label="Notes (optional)" value={cNotes} onChange={(e) => setCNotes(e.target.value)} placeholder="e.g. Lorry WP PP-8993 driver" />
+        </form>
+      </Modal>
+
+      {/* Send WhatsApp Message / Reminder Modal */}
+      <Modal
+        open={Boolean(activeContact)}
+        onClose={() => setActiveContact(null)}
+        title={actionMode === 'message' ? `Message ${activeContact?.name}` : `Remind ${activeContact?.name}`}
+        subtitle={`WhatsApp: +${activeContact?.phone}`}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setActiveContact(null)}>
+              Cancel
+            </Button>
+            <Button onClick={handleSendContactAction} disabled={sendingAction || !msgBody.trim()}>
+              {sendingAction ? 'Sending…' : actionMode === 'message' ? 'Send WhatsApp' : 'Schedule Reminder'}
+            </Button>
+          </>
+        }
+      >
+        <form onSubmit={handleSendContactAction} className="space-y-4">
+          {actionMode === 'reminder' && (
+            <TextField
+              label="When"
+              type="datetime-local"
+              value={remindWhen}
+              onChange={(e) => setRemindWhen(e.target.value)}
+              required
+            />
+          )}
+          <label className="block">
+            <span className="mb-1.5 block text-sm font-medium text-body">
+              {actionMode === 'message' ? 'Message' : 'What to remind them about'}
+            </span>
+            <textarea
+              rows={3}
+              required
+              value={msgBody}
+              onChange={(e) => setMsgBody(e.target.value)}
+              placeholder={
+                actionMode === 'message'
+                  ? 'Type your WhatsApp message…'
+                  : 'e.g. Please check tyre pressure before tomorrow trip'
+              }
+              className="block w-full resize-y rounded-xl border border-slate-200 bg-surface px-3.5 py-2.5 text-sm text-ink"
+            />
+          </label>
+        </form>
+      </Modal>
+
+      {/* Issue SLAF Pass Modal */}
       <Modal
         open={isPassModalOpen}
         onClose={() => setIsPassModalOpen(false)}

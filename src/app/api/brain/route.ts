@@ -3,6 +3,7 @@ import { getSessionUser } from "@/lib/auth";
 import {
   addListItem,
   createMemory,
+  updateMemory,
   createReminder,
   createUserTask,
   getUserOrCreateList,
@@ -34,6 +35,7 @@ import {
 import { getEvolutionConfig, sendEvolutionWhatsApp } from "@/lib/evolution";
 import { getLearningStats } from "@/lib/learningEngine";
 import { canonicalSriLankaNumber } from "@/lib/notify";
+import { saveStoredFile } from "@/lib/storage";
 
 function dedupeById<T extends { id: string }>(items: T[]): T[] {
   const seen = new Set<string>();
@@ -166,9 +168,96 @@ export async function POST(req: Request) {
   }
 
   try {
+    const contentType = req.headers.get("content-type") || "";
+    const ownerId = user.id;
+
+    // Multipart upload support for Memory photos / documents (100% synced with WhatsApp!)
+    if (contentType.includes("multipart/form-data")) {
+      const form = await req.formData();
+      const action = String(form.get("action") || "");
+
+      if (action === "CREATE_MEMORY" || action === "UPDATE_MEMORY") {
+        const memoryId = String(form.get("memoryId") || "").trim();
+        const title = String(form.get("text") || "").trim();
+        const bodyText = String(form.get("body") || "").trim();
+        const kind = String(form.get("category") || "note").toLowerCase();
+        const topic = String(form.get("topic") || "Home").trim();
+        const url = String(form.get("url") || "").trim() || null;
+        const keywords = String(form.get("keywords") || "").trim();
+        const favourite = form.get("favourite") === "true";
+        const pickedFile = form.get("file");
+
+        if (!title) {
+          return NextResponse.json({ error: "Memory title is required" }, { status: 400 });
+        }
+
+        const sourceType: "TEXT" | "IMAGE" | "PDF" | "URL" =
+          kind === "photo" ? "IMAGE" : kind === "document" ? "PDF" : kind === "link" ? "URL" : "TEXT";
+
+        let savedMediaPath: string | null | undefined = undefined;
+        let fileName = "";
+        let mimeType = "";
+
+        if (pickedFile && typeof pickedFile !== "string" && pickedFile.size > 0) {
+          fileName = pickedFile.name || `memory-${Date.now()}`;
+          mimeType = pickedFile.type || (kind === "photo" ? "image/jpeg" : "application/pdf");
+          const buf = Buffer.from(await pickedFile.arrayBuffer());
+          const saved = await saveStoredFile({
+            folder: "media",
+            fileName,
+            buffer: buf,
+            contentType: mimeType,
+          });
+          savedMediaPath = saved.storagePath;
+        }
+
+        const metadata: Record<string, unknown> = {
+          kind,
+          topic,
+          favourite,
+          ...(keywords ? { keywords } : {}),
+          ...(fileName ? { fileName, mimeType } : {}),
+          ...(kind === "photo" ? { isImage: true } : {}),
+          ...(kind === "document" ? { isDocument: true } : {}),
+        };
+
+        if (action === "UPDATE_MEMORY" && memoryId) {
+          const patch: Record<string, unknown> = {
+            content_text: title,
+            summary: bodyText || null,
+            source_type: sourceType,
+            source_url: url,
+            extracted_metadata: metadata,
+          };
+          if (savedMediaPath !== undefined) {
+            patch.media_path = savedMediaPath;
+          }
+          const updated = await updateMemory(memoryId, patch);
+          if (updated) {
+            return NextResponse.json({ success: true, memory: updated });
+          }
+          // If the id wasn't in DB yet, fall through and create a new record
+        }
+
+        const memory = await createMemory({
+          owner_id: ownerId,
+          source_type: sourceType,
+          content_text: title,
+          summary: bodyText || null,
+          source_url: url,
+          media_path: savedMediaPath ?? null,
+          extracted_metadata: metadata,
+          is_shared: true,
+          is_archived: false,
+        });
+        return NextResponse.json({ success: true, memory });
+      }
+
+      return NextResponse.json({ error: "Unsupported multipart action" }, { status: 400 });
+    }
+
     const body = await req.json();
     const { action } = body || {};
-    const ownerId = user.id;
 
     if (action === "CREATE_REMINDER") {
       const { title, remindAt, isCritical, targetPhone } = body;
@@ -204,18 +293,55 @@ export async function POST(req: Request) {
     }
 
     if (action === "CREATE_MEMORY") {
-      const { text, category } = body;
+      const { text, category, body: details, topic, url, keywords, favourite } = body;
       if (!text?.trim()) {
         return NextResponse.json({ error: "Memory text is required" }, { status: 400 });
       }
+      const kind = String(category || "note").toLowerCase();
+      const sourceType: "TEXT" | "IMAGE" | "PDF" | "URL" =
+        kind === "photo" ? "IMAGE" : kind === "document" ? "PDF" : kind === "link" ? "URL" : "TEXT";
       const memory = await createMemory({
         owner_id: ownerId,
-        source_type: "TEXT",
+        source_type: sourceType,
         content_text: text.trim(),
-        summary: category ? `[${category}]` : undefined,
+        summary: details?.trim() || null,
+        source_url: url?.trim() || null,
+        extracted_metadata: {
+          kind,
+          topic: topic || "Home",
+          favourite: Boolean(favourite),
+          ...(keywords ? { keywords } : {}),
+          ...(kind === "photo" ? { isImage: true } : {}),
+          ...(kind === "document" ? { isDocument: true } : {}),
+        },
+        is_shared: true,
         is_archived: false,
       });
       return NextResponse.json({ success: true, memory });
+    }
+
+    if (action === "UPDATE_MEMORY") {
+      const { memoryId, text, category, body: details, topic, url, keywords, favourite } = body;
+      if (!memoryId) {
+        return NextResponse.json({ error: "memoryId is required" }, { status: 400 });
+      }
+      const patch: Record<string, unknown> = {};
+      if (text !== undefined) patch.content_text = String(text).trim();
+      if (details !== undefined) patch.summary = String(details).trim() || null;
+      if (url !== undefined) patch.source_url = String(url).trim() || null;
+      if (category !== undefined) {
+        const kind = String(category).toLowerCase();
+        patch.source_type =
+          kind === "photo" ? "IMAGE" : kind === "document" ? "PDF" : kind === "link" ? "URL" : "TEXT";
+      }
+      patch.extracted_metadata = {
+        ...(category ? { kind: String(category).toLowerCase() } : {}),
+        ...(topic ? { topic } : {}),
+        ...(favourite !== undefined ? { favourite: Boolean(favourite) } : {}),
+        ...(keywords !== undefined ? { keywords } : {}),
+      };
+      const memory = await updateMemory(memoryId, patch);
+      return NextResponse.json({ success: Boolean(memory), memory });
     }
 
     if (action === "ADD_LIST_ITEM") {

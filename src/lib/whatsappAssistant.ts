@@ -32,6 +32,7 @@ import {
   getFamilyExpenseDailySummary,
   listFamilyExpenses,
   findLatestMemoryWithMedia,
+  searchMemories,
   getNextTransportRefSuggestion,
   advanceTransportRefIfUsed,
   formatTransportRef,
@@ -858,16 +859,17 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       messageText.includes("දින චර්යාව");
 
     if (!isExplicitlyNoVoice && (msg.isVoiceNote || /\b(?:voice|audio|katha|sound)\b/i.test(text))) {
-      generateSinhalaTTS(messageText, undefined, { isMom: isMomSender })
-        .then(async (audioBuf) => {
-          if (audioBuf) {
-            await sendEvolutionWhatsAppVoice({
-              to: senderNumber,
-              audioBuffer: audioBuf,
-            });
-          }
-        })
-        .catch((err) => console.warn("[Voice Reply Dispatch Error]", err?.message || err));
+      try {
+        const audioBuf = await generateSinhalaTTS(messageText, undefined, { isMom: isMomSender });
+        if (audioBuf) {
+          await sendEvolutionWhatsAppVoice({
+            to: senderNumber,
+            audioBuffer: audioBuf,
+          });
+        }
+      } catch (err: any) {
+        console.warn("[Voice Reply Dispatch Error]", err?.message || err);
+      }
     }
   };
 
@@ -1954,13 +1956,80 @@ Return ONLY valid JSON matching this schema:
     }
 
     if (aiResult.action === "RECALL") {
+      const recallQuery = (aiResult.params.recallQuery || text).trim();
+
+      // 1. Check ALL memories (synced between Dashboard & WhatsApp via Postgres + owner aliases)
+      try {
+        const matchedMemories = await searchMemories(senderNumber, recallQuery);
+        const topMedia = matchedMemories.find((m) => Boolean(m.media_path));
+
+        if (topMedia && topMedia.media_path) {
+          const fileBuffer = await readStoredFile(topMedia.media_path).catch(() => null);
+          if (fileBuffer && fileBuffer.length > 0) {
+            const meta = (topMedia.extracted_metadata || {}) as Record<string, unknown>;
+            const fileName =
+              String(meta.fileName || "") ||
+              topMedia.media_path.split("/").pop() ||
+              (topMedia.source_type === "IMAGE" ? "memory.jpg" : "document.pdf");
+            const lowerName = fileName.toLowerCase();
+            let mimeType = String(meta.mimeType || "");
+            if (!mimeType) {
+              if (lowerName.endsWith(".pdf")) mimeType = "application/pdf";
+              else if (lowerName.endsWith(".png")) mimeType = "image/png";
+              else if (lowerName.endsWith(".webp")) mimeType = "image/webp";
+              else if (lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg") || topMedia.source_type === "IMAGE") {
+                mimeType = "image/jpeg";
+              } else {
+                mimeType = "application/octet-stream";
+              }
+            }
+            const caption = `🧠 *${topMedia.content_text}*${topMedia.summary ? `\n${topMedia.summary}` : ""}`;
+            const sent = await sendEvolutionMedia({
+              to: senderNumber,
+              mediaBuffer: fileBuffer,
+              fileName,
+              caption,
+              mimeType,
+            });
+            if (sent.ok) {
+              return { handled: true, replyText: caption, sentMedia: true };
+            }
+          }
+        }
+
+        // Memory exists on Dashboard (e.g. "2027 post" photo card), but user hasn't attached the file yet
+        const topUnattachedMedia = matchedMemories.find(
+          (m) =>
+            !m.media_path &&
+            (m.source_type === "IMAGE" ||
+              m.source_type === "PDF" ||
+              String((m.extracted_metadata as Record<string, unknown>)?.kind || "") === "photo" ||
+              String((m.extracted_metadata as Record<string, unknown>)?.kind || "") === "document" ||
+              /^\[(photo|document)\]$/i.test((m.summary || "").trim()))
+        );
+        if (topUnattachedMedia) {
+          const isPhoto =
+            topUnattachedMedia.source_type === "IMAGE" ||
+            String((topUnattachedMedia.extracted_metadata as Record<string, unknown>)?.kind || "") === "photo" ||
+            /photo/i.test(topUnattachedMedia.summary || "");
+          const msgReply =
+            `🧠 I found *${topUnattachedMedia.content_text}* saved in your dashboard Memory (${isPhoto ? "Photo" : "Document"}), ` +
+            `but the actual ${isPhoto ? "image" : "file"} hasn't been uploaded to it yet.\n\n` +
+            `Open *panel.seranex.lk → Memory → ${topUnattachedMedia.content_text} → Edit* to attach the ${isPhoto ? "photo" : "file"}, and I'll send it right here on WhatsApp!`;
+          await sendAssistantReply(msgReply);
+          return { handled: true, replyText: msgReply };
+        }
+      } catch (memErr) {
+        console.warn("[RECALL Media Lookup Warning]", memErr);
+      }
+
       const brainReply = await executeSecondBrainCommand({
         userIdOrPhone: senderNumber,
         userName: user?.full_name || (isDad ? "Dad" : "User"),
         isDad,
         intent: {
           intent: "RECALL",
-          data: { query: aiResult.params.recallQuery || text },
+          data: { query: recallQuery },
         },
       });
       await sendAssistantReply(brainReply);

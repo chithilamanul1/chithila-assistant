@@ -120,6 +120,7 @@ function MemoryForm({ item, startKind, startTitle, onSave }: FormProps) {
   const [url, setUrl] = useState(item?.url ?? '')
   const [topic, setTopic] = useState(item?.topic ?? TOPICS[0])
   const [file, setFile] = useState(item?.file)
+  const [rawFile, setRawFile] = useState<File | undefined>(undefined)
   const takesFile = kind === 'photo' || kind === 'document'
 
   const submit = (e: React.FormEvent) => {
@@ -137,6 +138,8 @@ function MemoryForm({ item, startKind, startTitle, onSave }: FormProps) {
       topic,
       url: kind === 'link' ? url : undefined,
       file: takesFile ? file : undefined,
+      rawFile: takesFile ? rawFile : undefined,
+      mediaPath: takesFile ? item?.mediaPath : undefined,
     })
   }
 
@@ -200,7 +203,10 @@ function MemoryForm({ item, startKind, startTitle, onSave }: FormProps) {
             accept={kind === 'photo' ? 'image/*' : undefined}
             onChange={(e) => {
               const picked = e.target.files?.[0]
-              if (picked) setFile({ name: picked.name, url: URL.createObjectURL(picked) })
+              if (picked) {
+                setRawFile(picked)
+                setFile({ name: picked.name, url: URL.createObjectURL(picked) })
+              }
             }}
             className="sr-only"
           />

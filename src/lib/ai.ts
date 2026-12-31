@@ -485,9 +485,10 @@ CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
   - Only classify as "TASK_ADD" if the user EXPLICITLY gives an imperative command to add an item to their task board / to-do list (e.g. "add task: inspect lorry 8993 brakes", "task: renew permit", "to-do list ekata danna", "wade note karaganna").
 
 - For "RECALL":
-  Triggered when user asks to recall stored information, memory, phone numbers, notes, locations, or facts.
-  Examples: "ammage phone number eka kiyapan", "ammage phone number eka mokakda", "recall Ammage phone number", "where is my passport", "mathakada Sarath ge ganan", "what is Dinesh's phone number", "NIC eka kiyapan".
-  Set "action": "RECALL" and extract params.recallQuery (e.g. "Ammage phone number", "passport", "Sarath ganan").
+  Triggered when user asks to recall, retrieve, view, or receive ANY stored information, saved photo, saved image, saved file, memory, phone number, bank account, NIC, note, or fact from their dashboard/second brain.
+  Examples: "give me 2027 post", "send me 2027 post", "the saved 2027 post image", "show me my dog's name", "what is my NIC", "2027 post eka ewanna", "ammage phone number eka kiyapan", "ammage phone number eka mokakda", "recall Ammage phone number", "where is my passport", "mathakada Sarath ge ganan", "what is Dinesh's phone number", "what is my HNB bank account number".
+  CRITICAL: Whenever the user says "give me <X>", "send me <X>", "get me <X>", "the saved <X>", or "<X> eka ewanna", classify as "RECALL" with params.recallQuery set to "<X>" (NOT CONVERSATIONAL_REPLY!).
+  Set "action": "RECALL" and extract params.recallQuery (e.g. "2027 post", "Ammage phone number", "dog name", "HNB bank account").
 
 - For "EXPENSE_LOG" (Home & Family Financial Manager):
   Triggered when the user mentions an expense, spending, bill, or purchase in English, Sinhala, or Singlish.
