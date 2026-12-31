@@ -240,6 +240,7 @@ export interface AssistantParsedAction {
     | "EXPENSE_LOG"
     | "EXPENSE_SUMMARY"
     | "EXPENSE_DELETE"
+    | "EXPENSE_CLEAR_ALL"
     | "TASK_DELETE"
     | "REMINDER_CANCEL"
     | "CALENDAR_SCHEDULE"
@@ -439,14 +440,38 @@ CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
   - params.expenseMember: "MOM" (if asked specifically for Amma/Mom), "DAD" (if asked for Dad), "HOME" (if asked for home bills), "ME" (if asked for own), or "ALL" (if total/overall)
   - params.expensePeriod: "TODAY" (if ada/today), "THIS_MONTH" (default), or "LAST_MONTH"
 
-- For "EXPENSE_DELETE":
-  Triggered when user asks to remove, delete, cancel, or undo an expense.
-  Examples: "delete last expense", "remove last expense", "cancel last expense", "undo expense", "wiyadam eka ain karanna", "viyadama delete karanna", "delete expense 3500", "remove 4500 expense", "kade giya wiyadama ain karanna".
+- For "EXPENSE_DELETE" (Remove ONE specific or last accidentally added expense):
+  Triggered when user asks to remove, delete, cancel, or undo a SINGLE expense (e.g. an expense added by mistake).
+  Examples (English, Singlish, Sinhala):
+  - "delete last expense", "remove last expense", "cancel last expense", "undo expense", "undo last expense"
+  - "I accidentally added an expense, remove it", "remove that expense", "delete 3500 expense"
+  - "wiyadam eka ain karanna", "viyadama delete karanna", "anthima wiyadama ain karanna", "waradila damma wiyadama ain karanna", "kade giya wiyadama ain karanna"
+  - "අන්තිම වියදම අයින් කරන්න", "වැරදිලා දැම්ම වියදම මකන්න", "රුපියල් 500 වියදම අයින් කරන්න", "ඒ වියදම අයින් කරන්න"
   Set "action": "EXPENSE_DELETE".
   Extract:
   - params.expenseAmount (number if specified)
-  - params.expenseTitle (description/text of the expense to delete)
+  - params.expenseTitle (description/text of the expense to delete, null if user just meant the last/most recent expense)
   - params.expenseMember (if specific member specified)
+
+- For "EXPENSE_CLEAR_ALL" (Clear ALL expenses & start fresh / production reset):
+  Triggered when user asks to clear, wipe, delete, or reset ALL expenses and start from zero / new.
+  Examples (English, Singlish, Sinhala):
+  - "clear all expenses", "delete all expenses", "reset expenses", "wipe all expenses", "start fresh with expenses", "remove all test expenses", "clear the expense list"
+  - "wiyadam okkoma clear karanna", "okkoma viyadam ain karanna", "viyadam list eka clear karanna", "okkoma wiyadam delete karala aluthin patan gamu", "wiyadam reset karanna"
+  - "වියදම් ඔක්කොම මකන්න", "ඔක්කොම වියදම් අයින් කරන්න", "වියදම් ලැයිස්තුව clear කරන්න", "වියදම් අලුතින් පටන් ගන්න"
+  Set "action": "EXPENSE_CLEAR_ALL".
+  Extract params.expenseMember ("ALL" by default, or "MOM"/"DAD"/"HOME"/"ME" only if explicitly scoped to one member).
+
+CRITICAL ANTI-HALLUCINATION & SINHALA ACCURACY RULES:
+- NEVER invent, guess, or fabricate ANY list items, expenses, reminders, tasks, phone numbers, prices, or facts that were NOT provided by the database!
+- If the user asks in Sinhala, Singlish, or English about what is in their list ("mage list eke monada thiyenne", "ලැයිස්තුවේ මොනවද තියෙන්නේ", "list eka ewanna"), ALWAYS set "action": "LIST_VIEW" so the real database items are returned. NEVER write a fake list in "replyText"!
+- If the user asks about their expenses ("වියදම් කීයද", "වියදම් මොනවද", "expenses list"), ALWAYS set "action": "EXPENSE_SUMMARY". NEVER invent amounts!
+- If the user asks about a saved fact, contact, or memory in Sinhala/Singlish/English ("අම්මගේ නම්බර් එක", "මතකද...", "recall"), ALWAYS set "action": "RECALL" with params.recallQuery.
+- If the user asks about today's tasks/reminders ("අද මොනවද තියෙන්නේ", "ada wada monada"), ALWAYS set "action": "BRIEFING_TODAY".
+
+UNWANTED REPLY / SILENCE RULE:
+- For casual one-word acknowledgments, noise, accidental messages, greetings that need no action, stickers, or unrelated chat NOT directed at Sera (e.g. "ok", "okay", "hari", "ela", "thanks", "thank you", "hmm", "hm", "aha", "bye", "👍", "🙏", random fragments with no question or command), set "action": "UNKNOWN" and "params.replyText": null so Sera stays QUIET and does NOT spam unwanted replies!
+- Only use "CONVERSATIONAL_REPLY" when the user is genuinely talking to Sera, asking a real question, or explicitly greeting Sera directly. Keep Sinhala replies natural, grammatical, concise, and polite.
 
 - For "TASK_DELETE":
   Triggered when user asks to delete or remove a task from their to-do list or Kanban board.
@@ -598,7 +623,7 @@ CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
 
 Analyze the message and classify the intent into strict JSON with the following schema:
 {
-  "action": "CREATE_PASS" | "SAVE_DRIVER" | "SERANEX_PROPOSAL" | "SERANEX_RECEIPT" | "SERANEX_INVOICE" | "CHITHILA_INVOICE" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "TEAM_REMINDERS" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "LIST_CHECK" | "LIST_CLEAR" | "TASK_ADD" | "TASK_DELETE" | "REMINDER_CANCEL" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "BRAIN_DUMP" | "EXPENSE_LOG" | "EXPENSE_SUMMARY" | "EXPENSE_DELETE" | "CALENDAR_SCHEDULE" | "MEDITATE_MODE" | "TIMETABLE_GENERATE" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
+  "action": "CREATE_PASS" | "SAVE_DRIVER" | "SERANEX_PROPOSAL" | "SERANEX_RECEIPT" | "SERANEX_INVOICE" | "CHITHILA_INVOICE" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "TEAM_REMINDERS" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "LIST_CHECK" | "LIST_CLEAR" | "TASK_ADD" | "TASK_DELETE" | "REMINDER_CANCEL" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "BRAIN_DUMP" | "EXPENSE_LOG" | "EXPENSE_SUMMARY" | "EXPENSE_DELETE" | "EXPENSE_CLEAR_ALL" | "CALENDAR_SCHEDULE" | "MEDITATE_MODE" | "TIMETABLE_GENERATE" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
   "confidence": number between 0 and 1,
   "params": {
     "driverName": string | null,
@@ -672,7 +697,7 @@ Return ONLY valid JSON. No markdown code blocks or extra text.`;
       body: JSON.stringify({
         model: chosenModel,
         temperature: 0.1,
-        max_tokens: 450,
+        max_tokens: 1200,
         messages: [
           { role: "system", content: systemPrompt },
           { role: "user", content: `User message from ${params.senderName || "User"}: "${params.text}"` },
@@ -694,7 +719,7 @@ Return ONLY valid JSON. No markdown code blocks or extra text.`;
         body: JSON.stringify({
           model: fallbackModel,
           temperature: 0.1,
-          max_tokens: 450,
+          max_tokens: 1200,
           messages: [
             { role: "system", content: systemPrompt },
             { role: "user", content: `User message from ${params.senderName || "User"}: "${params.text}"` },

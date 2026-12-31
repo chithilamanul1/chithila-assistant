@@ -25,6 +25,7 @@ import {
   createFamilyExpense,
   deleteFamilyExpense,
   deleteLatestFamilyExpense,
+  clearAllFamilyExpenses,
   deleteUserTaskByTitle,
   cancelReminderByTitle,
   getFamilyExpenseMonthlySummary,
@@ -761,6 +762,26 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
 
         await sendEvolutionWhatsApp({ to: senderNumber, message: successMsg });
         return { handled: true, replyText: successMsg, sentMedia: true };
+      }
+
+      if (pending.action_type === "CLEAR_ALL_EXPENSES") {
+        await updatePendingActionStatus(pending.id, "CONFIRMED");
+        const memberFilter = (pending.payload?.member || "ALL") as FamilyMember | "ALL";
+        const cleared = await clearAllFamilyExpenses({
+          member: memberFilter,
+        });
+
+        const clearMsg =
+          `🧹 *Expenses Cleared — Ready for Production!*\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `• *Removed:* ${cleared.deletedCount} expense record(s)\n` +
+          `• *Total Cleared:* RS ${cleared.deletedTotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+          `• *Current Balance:* RS 0.00\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `ඔක්කොම වියදම් සාර්ථකව clear කළා. දැන් RS 0.00 ඉඳන් අලුතින් පටන් ගන්න පුළුවන්! ✅`;
+
+        await sendEvolutionWhatsApp({ to: senderNumber, message: clearMsg });
+        return { handled: true, replyText: clearMsg };
       }
 
       if (pending.action_type === "SEND_DOCUMENTS") {
@@ -2141,6 +2162,42 @@ Return ONLY valid JSON matching this schema:
       return { handled: true, replyText: summaryReply };
     }
 
+    if (aiResult.action === "EXPENSE_CLEAR_ALL") {
+      const memberFilter = (aiResult.params.expenseMember || "ALL") as FamilyMember | "ALL";
+      const existing = await listFamilyExpenses({ member: memberFilter, limit: 5000 });
+      if (!existing.length) {
+        const emptyReply = `✨ *Expense List is Already Empty!*\nNo expenses found to clear (RS 0.00).`;
+        await sendAssistantReply(emptyReply);
+        return { handled: true, replyText: emptyReply };
+      }
+
+      const total = existing.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+      await createPendingAction({
+        phone: senderNumber,
+        userId: user?.id,
+        actionType: "CLEAR_ALL_EXPENSES",
+        payload: { member: memberFilter, count: existing.length, total },
+        step: "CONFIRM",
+        expiresInMinutes: 10,
+      });
+
+      const scopeLabel = memberFilter === "ALL" ? "ALL family expenses" : `${formatFamilyMemberLabel(memberFilter)} expenses`;
+      const confirmPrompt =
+        `⚠️ *Confirm Expense Reset*\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `• *Scope:* ${scopeLabel}\n` +
+        `• *Records:* ${existing.length}\n` +
+        `• *Total:* RS ${total.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `This will permanently clear these expenses so you can start fresh from RS 0.00.\n\n` +
+        `Reply with a number:\n` +
+        `*1* — Yes, Clear All Expenses\n` +
+        `*3* — Cancel`;
+
+      await sendAssistantReply(confirmPrompt);
+      return { handled: true, replyText: confirmPrompt };
+    }
+
     if (aiResult.action === "EXPENSE_DELETE") {
       const amount = aiResult.params.expenseAmount ? Math.abs(Number(aiResult.params.expenseAmount)) : undefined;
       const member =
@@ -2148,6 +2205,7 @@ Return ONLY valid JSON matching this schema:
           ? (aiResult.params.expenseMember as FamilyMember)
           : undefined;
       const deleted = await deleteLatestFamilyExpense({
+        ownerId: senderNumber,
         member,
         amount,
         descriptionQuery: aiResult.params.expenseTitle || undefined,
@@ -2232,10 +2290,10 @@ Return ONLY valid JSON matching this schema:
     }
   }
 
-  // If AI classified as UNKNOWN but still provided a conversational reply
-  if (aiResult && aiResult.action === "UNKNOWN" && aiResult.params?.replyText) {
-    await sendAssistantReply(aiResult.params.replyText);
-    return { handled: true, replyText: aiResult.params.replyText };
+  // If AI explicitly classified as UNKNOWN (noise, casual ack, unwanted message), stay SILENT!
+  if (aiResult && aiResult.action === "UNKNOWN") {
+    console.log(`[SILENTLY IGNORED UNKNOWN] Sender: ${senderNumber}, text: "${text}"`);
+    return { handled: true, ignored: "ai_unknown_silent" };
   }
 
   // =============================================================
@@ -2989,17 +3047,63 @@ Return ONLY valid JSON matching this schema:
     return { handled: true, replyText: confirmPrompt };
   }
 
-  // 9.8 Fast-Path Deletion & Cancellation Commands (Expenses, Tasks, Reminders)
+  // 9.8 Fast-Path Deletion, Clear All & Cancellation Commands (Expenses, Tasks, Reminders)
+  const isExpenseClearAllMatch =
+    /(?:clear|wipe|reset|delete|remove)\s+(?:all\s+|every\s+|the\s+)?(?:test\s+)?(?:expenses|viyadam|wiyadam|expense\s+list|viyadam\s+list|wiyadam\s+list)/i.test(text) ||
+    /(?:okkoma|okkomma|siyalla|siallama)\s*(?:viyadam|wiyadam|expenses?|bills?)\s*(?:clear|delete|remove|reset|ain|makanna)/i.test(text) ||
+    /(?:viyadam|wiyadam|expenses?)\s*(?:okkoma|okkomma|list\s*eka)?\s*(?:clear|reset|delete|ain\s*karanna|ain\s*kranna|makanna)/i.test(text) ||
+    /(?:වියදම්|වියදම)\s*(?:ඔක්කොම|සියල්ල|ලැයිස්තුව|ටික)?\s*(?:මකන්න|අයින්\s*කරන්න|clear\s*කරන්න|reset\s*කරන්න)/i.test(text) ||
+    /(?:ඔක්කොම|සියලු)\s*වියදම්\s*(?:මකන්න|අයින්\s*කරන්න|clear|reset)/i.test(text) ||
+    /(?:start\s+fresh|aluthin\s+patan).*(?:expense|viyadam|wiyadam|වියදම්)/i.test(text);
+
+  if (isExpenseClearAllMatch) {
+    const existing = await listFamilyExpenses({ limit: 5000 });
+    if (!existing.length) {
+      const emptyReply = `✨ *Expense List is Already Empty!*\nNo expenses found to clear (RS 0.00).`;
+      await sendAssistantReply(emptyReply);
+      return { handled: true, replyText: emptyReply };
+    }
+
+    const total = existing.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+    await createPendingAction({
+      phone: senderNumber,
+      userId: user?.id,
+      actionType: "CLEAR_ALL_EXPENSES",
+      payload: { member: "ALL", count: existing.length, total },
+      step: "CONFIRM",
+      expiresInMinutes: 10,
+    });
+
+    const confirmPrompt =
+      `⚠️ *Confirm Expense Reset*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `• *Scope:* ALL family expenses\n` +
+      `• *Records:* ${existing.length}\n` +
+      `• *Total:* RS ${total.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `This will permanently clear these expenses so you can start fresh from RS 0.00.\n\n` +
+      `Reply with a number:\n` +
+      `*1* — Yes, Clear All Expenses\n` +
+      `*3* — Cancel`;
+
+    await sendAssistantReply(confirmPrompt);
+    return { handled: true, replyText: confirmPrompt };
+  }
+
   const isExpenseDeleteMatch =
-    text.match(/^(?:delete|remove|cancel|undo)\s+(?:last\s+)?(?:expense|viyadam|wiyadam|bill)/i) ||
-    text.match(/^(?:viyadam|wiyadam|bill|expense)\s*(?:eka)?\s*(?:ain\s*karanna|ain\s*kranna|delete|remove|cancel)/i) ||
-    text.match(/^(?:delete|remove|ain\s*karanna)\s*(?:rs\.?|lkr)?\s*([0-9,]+)\s*(?:expense|viyadam|wiyadam)?/i);
+    text.match(/^(?:delete|remove|cancel|undo)\s+(?:last\s+|that\s+|the\s+|my\s+)?(?:expense|viyadam|wiyadam|bill)/i) ||
+    text.match(/(?:accidentally|mistake|waradila).*(?:expense|viyadam|wiyadam|bill)/i) ||
+    text.match(/^(?:viyadam|wiyadam|viyadama|wiyadama|bill|expense)\s*(?:eka)?\s*(?:ain\s*karanna|ain\s*kranna|delete|remove|cancel|makanna)/i) ||
+    text.match(/^(?:delete|remove|ain\s*karanna|makanna)\s*(?:rs\.?|lkr)?\s*([0-9,]+)\s*(?:expense|viyadam|wiyadam)?/i) ||
+    text.match(/(?:අන්තිම|වැරදිලා\s*දැම්ම|ඒ)\s*වියදම\s*(?:අයින්\s*කරන්න|මකන්න|delete|remove)/i) ||
+    text.match(/(?:රුපියල්|rs\.?|lkr)?\s*([0-9,]+)\s*වියදම\s*(?:අයින්\s*කරන්න|මකන්න)/i);
 
   if (isExpenseDeleteMatch) {
     const rawAmt = isExpenseDeleteMatch[1] ? parseFloat(isExpenseDeleteMatch[1].replace(/,/g, "")) : undefined;
     const deleted = await deleteLatestFamilyExpense({
+      ownerId: senderNumber,
       amount: rawAmt,
-      descriptionQuery: rawAmt ? undefined : text.replace(/^(?:delete|remove|cancel|undo|ain\s*karanna)\s*/i, "").trim(),
+      descriptionQuery: rawAmt ? undefined : text,
     });
 
     if (deleted) {
@@ -3165,7 +3269,17 @@ Return ONLY valid JSON matching this schema:
     return { handled: true, replyText: transportReply };
   }
 
-  // 12. Friendly Sinhala/Singlish Conversational Assistant Fallback (Memorae Buddy Style)
+  // 12. Only respond to explicit greetings, help, identity, or timetable requests.
+  // Silently ignore random chatter, acknowledgements, or unrelated messages so Sera never spams unwanted replies!
+  const isExplicitConversationalTrigger =
+    /^(who\s*are\s*you|oya\s*kauda|kauda\s*oya|nama\s*mokakda|oyage\s*nama|what\s*is\s*your\s*name|help|menu|commands|\?|\/?(?:call|live\s*call|voice\s*call|call\s*me)|hi|hello|hey|good\s*morning|good\s*evening|suba\s*udasanak|suba\s*rathriyak|kohomada|sera|සේරා)\b/i.test(lower) ||
+    /ඔයා\s*කවුද|ඔයාගේ\s*නම|timetable|time\s*table|කාලසටහන/i.test(text);
+
+  if (!isExplicitConversationalTrigger) {
+    console.log(`[SILENTLY IGNORED UNWANTED FALLBACK] Sender: ${senderNumber}, text: "${text}"`);
+    return { handled: true, ignored: "non_command_silent" };
+  }
+
   const friendlyReply = generateFriendlyAssistantResponse(text, isMomSender ? "Mom" : (user?.full_name || (isDad ? "Dad" : "User")));
   await sendAssistantReply(friendlyReply);
   return { handled: true, replyText: friendlyReply };
@@ -3295,12 +3409,11 @@ export function generateFriendlyAssistantResponse(text: string, senderName?: str
     return `එළකිරි මචං! මට තේරුණා. මේ ගැන මම reminder එකක් දාලා තියන්නද, නැත්නම් note එකක් විදියට save කරන්නද? මොකක්ද මම කරන්න ඕනෙ කියලා කියන්න. 😊`;
   }
 
-  // 6. Natural Singlish / Sinhala default
-  const hasAmmaKeywords = isMom || /amma|අම්මා|gedara\s*amma|මම\s*මේ\s*ගෙදර\s*අම්මා|interval|redi\s*hodanna|washing\s*machine/i.test(lower);
-  if (hasAmmaKeywords) {
-    return `අම්මේ, අම්මා කියපු විස්තර මට හොඳට තේරුණා. මම අම්මාගේ දෛනික වැඩ වලට අනුව සකස් කළ කාලසටහන (Daily Routine Timetable) මෙන්න:\n\n${formatTimetableForWhatsApp(getAmmiDefaultTimetable("admin"))}`;
+  // 6. Never dump Ammi's timetable randomly unless actually requested!
+  if (isMom) {
+    return `අම්මේ, මට තේරුණා. උදව්වක් අවශ්‍ය නම් කියන්න අම්මේ (උදා: "timetable එක", "ලැයිස්තුව", "වියදම්" හෝ "හෙට 9ට මතක් කරන්න"). 😊`;
   }
-  return `Elakiri machan! Oya kiyapu eka mata tharuna. Me sambandawa mama reminder ekak daala thiyanna da, nathnam note ekak save karannada? Mokakda mama karanna one kiyala kiyanna. 👍`;
+  return `Oya kiyapu eka mata pahadili uneth na. Reminder, list, expense, pass hari invoice ekak hadanna one nam mata kiyanna — mama ready! ☁️`;
 }
 
 /**

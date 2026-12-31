@@ -22,6 +22,7 @@ import {
   getFamilyExpenseMonthlySummary,
   createFamilyExpense,
   deleteFamilyExpense,
+  clearAllFamilyExpenses,
   listUserTimetables,
   saveUserTimetable,
   deleteUserTimetable,
@@ -226,6 +227,14 @@ export async function POST(req: Request) {
       if (!expenseId) return NextResponse.json({ error: "expenseId is required" }, { status: 400 });
       const deleted = await deleteFamilyExpense(expenseId);
       return NextResponse.json({ success: true, deleted });
+    }
+
+    if (action === "CLEAR_ALL_EXPENSES") {
+      const { member } = body;
+      const result = await clearAllFamilyExpenses({
+        member: member || "ALL",
+      });
+      return NextResponse.json({ success: true, ...result });
     }
 
     if (action === "SAVE_TIMETABLE") {

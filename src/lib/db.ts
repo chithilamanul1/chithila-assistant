@@ -4615,14 +4615,19 @@ export async function createMemory(
 }
 
 export async function searchMemories(ownerId: string, query: string): Promise<MemoryRecord[]> {
-  const stopWords = new Set(["what", "is", "my", "the", "a", "an", "where", "who", "when", "why", "how", "tell", "show", "did", "we", "for"]);
+  const stopWords = new Set([
+    "what", "is", "my", "the", "a", "an", "where", "who", "when", "why", "how", "tell", "show", "did", "we", "for",
+    "eka", "mokakda", "monawada", "monada", "kiyanna", "kiyapan", "mata", "mage", "ko", "thiyenne",
+    "මගේ", "මට", "මොකක්ද", "මොනවද", "කියන්න", "කෝ", "තියෙන්නේ",
+  ]);
   const rawTerms = query
     .toLowerCase()
-    .replace(/[^\w\s]/g, " ")
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ")
     .split(/\s+/)
     .filter(Boolean);
   const filteredTerms = rawTerms.filter((w) => w.length > 1 && !stopWords.has(w));
   const terms = filteredTerms.length > 0 ? filteredTerms : rawTerms;
+  if (terms.length === 0) return [];
 
   const store = await readLocalStore();
   const matched = (store.memories || []).filter((m) => {
@@ -5039,7 +5044,7 @@ export async function listFamilyExpenses(params?: {
       }
 
       const res = await pg.query(query, args);
-      if (res.rows && res.rows.length > 0) {
+      if (res.rows) {
         return res.rows.map((r: any) => ({
           id: r.id,
           owner_id: r.owner_id,
@@ -5118,26 +5123,114 @@ export async function deleteLatestFamilyExpense(params?: {
   amount?: number;
   descriptionQuery?: string;
 }): Promise<FamilyExpenseRecord | null> {
-  const expenses = await listFamilyExpenses({ limit: 50 });
+  const expenses = await listFamilyExpenses({
+    member: params?.member,
+    limit: 500,
+  });
   if (!expenses.length) return null;
+
+  // Scope softly to ownerId when matching records exist, otherwise check household list
+  const scoped =
+    params?.ownerId && expenses.some((e) => e.owner_id === params.ownerId)
+      ? expenses.filter((e) => e.owner_id === params.ownerId)
+      : expenses;
+
+  const stopWords = new Set([
+    "delete", "remove", "cancel", "undo", "clear", "expense", "expenses", "viyadam", "wiyadam", "viyadama", "wiyadama",
+    "bill", "last", "anthima", "eka", "ain", "karanna", "kranna", "makanna", "waradila", "damma", "damme", "accidentally",
+    "added", "that", "the", "my", "rs", "lkr", "වියදම", "වියදම්", "අන්තිම", "මකන්න", "අයින්", "කරන්න", "වැරදිලා", "දැම්මා",
+  ]);
+
+  const cleanedTerms = (params?.descriptionQuery || "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 1 && !stopWords.has(w) && !/^\d+$/.test(w));
 
   let target: FamilyExpenseRecord | undefined;
 
-  if (params?.amount) {
-    target = expenses.find((e) => Math.abs(e.amount - params.amount!) < 1);
-  } else if (params?.descriptionQuery) {
-    const q = params.descriptionQuery.toLowerCase().trim();
-    target = expenses.find((e) => e.description.toLowerCase().includes(q) || e.category.toLowerCase().includes(q));
-  } else if (params?.member && params.member !== "ALL") {
-    target = expenses.find((e) => e.member === params.member);
-  } else {
-    target = expenses[0]; // Most recent expense
+  if (params?.amount && cleanedTerms.length > 0) {
+    target = scoped.find(
+      (e) =>
+        Math.abs(e.amount - params.amount!) < 1 &&
+        cleanedTerms.some(
+          (t) => e.description.toLowerCase().includes(t) || e.category.toLowerCase().includes(t)
+        )
+    );
+  }
+  if (!target && params?.amount) {
+    target = scoped.find((e) => Math.abs(e.amount - params.amount!) < 1);
+  }
+  if (!target && cleanedTerms.length > 0) {
+    target = scoped.find((e) =>
+      cleanedTerms.some(
+        (t) => e.description.toLowerCase().includes(t) || e.category.toLowerCase().includes(t)
+      )
+    );
+  }
+  if (!target && params?.descriptionQuery && !params?.amount && cleanedTerms.length === 0) {
+    target = scoped[0]; // Generic "delete last expense" / "වැරදිලා දැම්ම වියදම අයින් කරන්න"
+  }
+  if (!target && !params?.descriptionQuery && !params?.amount) {
+    target = scoped[0];
   }
 
   if (target) {
     return await deleteFamilyExpense(target.id);
   }
   return null;
+}
+
+export async function clearAllFamilyExpenses(params?: {
+  ownerId?: string;
+  member?: FamilyMember | "ALL";
+}): Promise<{ deletedCount: number; deletedTotal: number }> {
+  const existing = await listFamilyExpenses({
+    member: params?.member,
+    limit: 5000,
+  });
+
+  const targetMember = params?.member && params.member !== "ALL" ? params.member : undefined;
+  let pgDeletedCount = 0;
+  let pgDeletedTotal = 0;
+
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      const sql = targetMember
+        ? "DELETE FROM family_expenses WHERE member = $1 RETURNING amount"
+        : "DELETE FROM family_expenses RETURNING amount";
+      const res = await pg.query(sql, targetMember ? [targetMember] : []);
+      pgDeletedCount = res.rowCount || res.rows.length;
+      pgDeletedTotal = res.rows.reduce((sum: number, r: any) => sum + (Number(r.amount) || 0), 0);
+    } catch (err) {
+      console.warn("[Postgres clearAllFamilyExpenses error]", err);
+    }
+  }
+
+  let localDeletedCount = 0;
+  let localDeletedTotal = 0;
+  await mutateLocalStore((store) => {
+    store.family_expenses = store.family_expenses || [];
+    if (targetMember) {
+      const toRemove = store.family_expenses.filter((e) => e.member === targetMember);
+      localDeletedCount = toRemove.length;
+      localDeletedTotal = toRemove.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+      store.family_expenses = store.family_expenses.filter((e) => e.member !== targetMember);
+    } else {
+      localDeletedCount = store.family_expenses.length;
+      localDeletedTotal = store.family_expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+      store.family_expenses = [];
+    }
+  });
+
+  return {
+    deletedCount: pgDeletedCount || localDeletedCount || existing.length,
+    deletedTotal:
+      pgDeletedTotal ||
+      localDeletedTotal ||
+      existing.reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
+  };
 }
 
 export async function getFamilyExpenseMonthlySummary(params?: {

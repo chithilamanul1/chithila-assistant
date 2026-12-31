@@ -86,6 +86,24 @@ export async function POST(request: Request) {
 
     // Extract text from all potential Evolution message formats
     const messageObj = data.message || {};
+    const msgType = String(data.messageType || "").toLowerCase();
+
+    // Silently ignore reactions, stickers, protocol/receipt/system messages & poll updates
+    if (
+      messageObj.reactionMessage ||
+      messageObj.stickerMessage ||
+      messageObj.protocolMessage ||
+      messageObj.senderKeyDistributionMessage ||
+      messageObj.pollUpdateMessage ||
+      msgType === "reactionmessage" ||
+      msgType === "stickermessage" ||
+      msgType === "protocolmessage" ||
+      msgType === "senderkeydistributionmessage" ||
+      msgType === "pollupdatemessage"
+    ) {
+      return NextResponse.json({ ok: true, ignored: "non_actionable_message_type" });
+    }
+
     let incomingText =
       messageObj.conversation ||
       messageObj.extendedTextMessage?.text ||
