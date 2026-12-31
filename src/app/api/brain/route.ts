@@ -248,15 +248,43 @@ export async function POST(req: Request) {
     }
 
     if (action === "SEND_TIMETABLE_WHATSAPP") {
-      const { timetableId, targetPhone } = body;
-      const allTimetables = await listUserTimetables(ownerId);
-      const target = allTimetables.find((t) => t.id === timetableId) || allTimetables[0];
-      if (!target) {
-        return NextResponse.json({ error: "Timetable not found" }, { status: 404 });
+      const { timetableId, targetPhone, plan, personName } = body;
+      let formattedMessage = "";
+
+      if (Array.isArray(plan) && plan.length > 0) {
+        formattedMessage = `*🌸 ${personName || "අම්මාගේ"} දෛනික කාලසටහන (Daily Routine)*\n_සඳුදා සිට සිකුරාදා දක්වා_\n\n` +
+          plan.map((b: { start?: string; end?: string; text?: string; emoji?: string }) => `⏰ *${b.start} - ${b.end}*: ${b.emoji || "🔹"} ${b.text}`).join("\n") +
+          `\n\n_— ආදරණීය සේරා (Sera) ☁️💜_`;
+
+        // Automatically persist or update the timetable in DB
+        await saveUserTimetable({
+          owner_id: ownerId,
+          person_name: personName || "අම්මා",
+          phone: targetPhone || "0774139621",
+          title: "Daily Routine",
+          days_range: "MON_TO_FRI",
+          slots: plan.map((b: { id?: string; start?: string; end?: string; text?: string; emoji?: string }, idx: number) => ({
+            id: b.id || `slot-${idx}`,
+            startTime: b.start || "04:00",
+            endTime: b.end || "05:00",
+            timeLabel: `${b.start || "04:00"} – ${b.end || "05:00"}`,
+            activity: b.text || "Daily activity",
+            category: "REST" as const,
+            days: ["MON", "TUE", "WED", "THU", "FRI"] as ("MON" | "TUE" | "WED" | "THU" | "FRI" | "SAT" | "SUN")[],
+          })),
+          is_active: true,
+        }).catch((e) => console.warn("Failed saving timetable during send:", e));
+      } else {
+        const allTimetables = await listUserTimetables(ownerId);
+        const target = allTimetables.find((t) => t.id === timetableId) || allTimetables[0];
+        if (!target) {
+          return NextResponse.json({ error: "Timetable not found" }, { status: 404 });
+        }
+        formattedMessage = formatTimetableForWhatsApp(target);
       }
 
-      const phoneToUse = (targetPhone || target.phone || user.phone || "94774139621").replace(/\D/g, "");
-      const formattedMessage = formatTimetableForWhatsApp(target);
+      const rawPhone = (targetPhone || "0774139621").replace(/\D/g, "");
+      const phoneToUse = rawPhone.startsWith("0") ? "94" + rawPhone.slice(1) : (rawPhone.startsWith("94") ? rawPhone : "94" + rawPhone);
 
       const sent = await sendEvolutionWhatsApp({
         to: phoneToUse,
