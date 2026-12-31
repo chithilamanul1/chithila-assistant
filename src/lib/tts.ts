@@ -483,7 +483,7 @@ export async function generateSinhalaTTS(
   // 2. Primary expressive voice: Direct Google Gemini Flash TTS (if enabled with a valid key)
   //    Supports configurable GEMINI_TTS_MODEL & GEMINI_TTS_VOICE env vars for cool natural accent.
   if (getGoogleApiKey()) {
-    const geminiAudio = await synthesizeGeminiFlashTTS(spokenScript, lang);
+    const geminiAudio = await synthesizeGeminiFlashTTS(spokenScript);
     if (geminiAudio) return geminiAudio;
   }
 
