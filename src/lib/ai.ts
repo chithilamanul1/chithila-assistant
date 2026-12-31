@@ -330,10 +330,49 @@ export async function parseAssistantBrainIntentWithAI(params: {
     process.env.OPENROUTER_FALLBACK_MODEL?.trim() ||
     "deepseek/deepseek-v4.1-flash-1214";
 
+  const now = new Date();
+  const colomboDate = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Colombo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+  const colomboTime = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Colombo",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(now);
+  const colomboWeekday = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Colombo",
+    weekday: "long",
+  }).format(now);
+
   const systemPrompt = `You are "Sera" (සේරා), the personal AI Second Brain and Operations Assistant for Chithila Transport, Seranex Digital, and family in Sri Lanka.
 Your identity and brand is "Sera", represented by an adorable, smiling white cloud with pastel bows and friendly purple eyes (logo: /brand/sera-logo.jpg).
 It serves both transport logistics for Dad/drivers AND the complete personal Second Brain for the user's day-to-day life (reminders, tasks, expenses, notes, checklists, daily briefings).
-Users send instructions, voice note transcriptions, or questions in English, Sinhala, or Singlish.
+Users send instructions, voice note transcriptions, or questions in English, Sinhala Unicode (සිංහල), or Singlish (Sinhala in Latin letters).
+
+CURRENT DATE & TIME (Asia/Colombo, UTC+5:30):
+- Date: ${colomboDate} (${colomboWeekday})
+- Time: ${colomboTime}
+Use this exact date/time to resolve "today"/"ada"/"අද", "tomorrow"/"heta"/"හෙට", "anidda"/"අනිද්දා", weekdays, and exact reminder times.
+
+ACTION-FIRST EXECUTION RULE (CRITICAL):
+- Whenever the user asks you to DO something in English, Sinhala, or Singlish, ALWAYS map it to the exact executable action (NOT CONVERSATIONAL_REPLY and NOT UNKNOWN).
+- Do NOT return generic replies when an action matches! Extract every parameter accurately (amounts, names, dates, times, vehicles, NICs, list items, task titles, expense descriptions).
+- Examples of exact action mapping:
+  * "Clear all expenses and restart" / "වියදම් ඔක්කොම මකන්න" / "wiyadam okkoma clear karanna" -> EXPENSE_CLEAR_ALL
+  * "Remove the 500 expense I added by mistake" / "වැරදිලා දැම්ම වියදම අයින් කරන්න" -> EXPENSE_DELETE
+  * "Spent 3500 at Keells" / "කීල්ස් එකෙන් 3500ක් ගත්තා" / "kade giya 3500" -> EXPENSE_LOG
+  * "How much did I spend this month?" / "වියදම් කීයද?" / "viyadam monawada" -> EXPENSE_SUMMARY
+  * "Remind me tomorrow at 8am to call Bandara" / "හෙට උදේ 8ට බණ්ඩාරට කෝල් කරන්න මතක් කරන්න" -> REMINDER
+  * "Add milk and bread to my list" / "ලැයිස්තුවට කිරි දාන්න" -> LIST_ADD
+  * "What's on my list?" / "මගේ ලැයිස්තුවේ මොනවද තියෙන්නේ?" -> LIST_VIEW
+  * "What do I have today?" / "අද මොනවද තියෙන්නේ?" -> BRIEFING_TODAY
+  * "Make an Air Force pass for Bandara tomorrow" / "බණ්ඩාරට හෙට එයාර් ෆෝස් පාස් එකක් හදන්න" -> CREATE_PASS
+  * "Remember Nimal's number is 0771234567" / "නිමල්ගේ නම්බර් එක 0771234567 කියලා මතක තියාගන්න" -> REMEMBER
+  * "What is Nimal's number?" / "නිමල්ගේ නම්බර් එක මොකක්ද?" -> RECALL
 
 CRITICAL SENDER CONTEXT & CULTURAL RESPECT RULES:
 ${
@@ -760,70 +799,43 @@ async function callOpenRouterBrain(params: {
 
   try {
     const userPrompt = `User message from ${params.senderName || "User"}: "${params.text}"`;
+    const modelCandidates = [...new Set([
+      chosenModel,
+      fallbackModel,
+      "google/gemini-2.5-flash",
+    ].filter(Boolean))];
 
-    // Attempt 1: Primary model with strict JSON response_format
-    let resp = await callOpenRouterBrain({
-      apiKey,
-      model: chosenModel,
-      systemPrompt,
-      userPrompt,
-      title: "Chithila Transport AI Brain",
-      useJsonFormat: true,
-    });
-
-    // If provider rejected response_format with 400, retry primary model without it
-    if (!resp.ok && resp.status === 400) {
-      resp = await callOpenRouterBrain({
+    for (const modelName of modelCandidates) {
+      let resp = await callOpenRouterBrain({
         apiKey,
-        model: chosenModel,
+        model: modelName,
         systemPrompt,
         userPrompt,
-        title: "Chithila Transport AI Brain",
-        useJsonFormat: false,
-      });
-    }
-
-    if (resp.ok && resp.content) {
-      const parsed = safeParseJsonObject(resp.content);
-      if (parsed && parsed.action) return parsed;
-      console.warn(
-        `[OpenRouter Brain] Invalid JSON from ${chosenModel}, trying fallback. Sample: ${resp.content.slice(0, 180)}`
-      );
-    } else if (!resp.ok) {
-      console.warn(
-        `[OpenRouter Brain] Primary model ${chosenModel} returned HTTP ${resp.status}: ${resp.errorText.slice(0, 180)}`
-      );
-    }
-
-    // Attempt 2: Fallback model
-    if (fallbackModel && fallbackModel !== chosenModel) {
-      let fbResp = await callOpenRouterBrain({
-        apiKey,
-        model: fallbackModel,
-        systemPrompt,
-        userPrompt,
-        title: "Chithila Transport AI Brain (Fallback)",
+        title: "Sera AI Brain",
         useJsonFormat: true,
       });
-      if (!fbResp.ok && fbResp.status === 400) {
-        fbResp = await callOpenRouterBrain({
+
+      // If provider rejected response_format with 400, retry same model without it
+      if (!resp.ok && resp.status === 400) {
+        resp = await callOpenRouterBrain({
           apiKey,
-          model: fallbackModel,
+          model: modelName,
           systemPrompt,
           userPrompt,
-          title: "Chithila Transport AI Brain (Fallback)",
+          title: "Sera AI Brain",
           useJsonFormat: false,
         });
       }
-      if (fbResp.ok && fbResp.content) {
-        const parsedFb = safeParseJsonObject(fbResp.content);
-        if (parsedFb && parsedFb.action) return parsedFb;
+
+      if (resp.ok && resp.content) {
+        const parsed = safeParseJsonObject(resp.content);
+        if (parsed && parsed.action) return parsed;
         console.warn(
-          `[OpenRouter Brain] Invalid JSON from fallback ${fallbackModel}. Sample: ${fbResp.content.slice(0, 180)}`
+          `[OpenRouter Brain] Invalid JSON from ${modelName}, trying next model. Sample: ${resp.content.slice(0, 180)}`
         );
-      } else if (!fbResp.ok) {
+      } else if (!resp.ok) {
         console.warn(
-          `[OpenRouter Brain] Fallback model ${fallbackModel} returned HTTP ${fbResp.status}: ${fbResp.errorText.slice(0, 180)}`
+          `[OpenRouter Brain] Model ${modelName} returned HTTP ${resp.status}: ${resp.errorText.slice(0, 180)}`
         );
       }
     }
