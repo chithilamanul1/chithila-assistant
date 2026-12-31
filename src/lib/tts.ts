@@ -381,13 +381,12 @@ async function synthesizeOpenRouterTTS(
 
   // Ignore non-audio-output override models like gemini-3.8-flash that return HTTP 404 on OpenRouter
   const envAudioModel = process.env.OPENROUTER_AUDIO_MODEL?.trim();
-  // 1. Dedicated OpenRouter /api/v1/audio/speech endpoint for text-to-speech models (e.g. google/gemini-3.8-flash-tts)
+  // 1. Dedicated OpenRouter /api/v1/audio/speech endpoint for text-to-speech models
+  //    (enabled when OPENROUTER_TTS_MODEL explicitly specifies a TTS model like google/gemini-3.8-flash-tts)
   const speechModel =
-    envAudioModel && envAudioModel.includes("tts")
-      ? envAudioModel
-      : "google/gemini-3.8-flash-tts";
+    envAudioModel && envAudioModel.includes("tts") ? envAudioModel : "";
   const speechVoice = (process.env.OPENROUTER_TTS_VOICE || "Aoede").trim();
-  try {
+  if (speechModel) try {
     const speechRes = await fetch("https://openrouter.ai/api/v1/audio/speech", {
       method: "POST",
       headers: {
