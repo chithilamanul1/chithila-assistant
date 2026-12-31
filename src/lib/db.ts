@@ -51,7 +51,10 @@ import type {
   UserTimetableRecord,
   TimetableSlot,
   TimetableCategory,
+<<<<<<< HEAD
   FriendContactRecord,
+=======
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
 } from "./types";
 
 interface LocalStore {
@@ -82,7 +85,10 @@ interface LocalStore {
   habit_logs?: HabitLogRecord[];
   autopilot_rules?: AutopilotRuleRecord[];
   user_timetables?: UserTimetableRecord[];
+<<<<<<< HEAD
   friends?: FriendContactRecord[];
+=======
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
 }
 
 export const DEFAULT_CLIENT_PROFILES: ClientProfile[] = [
@@ -4617,6 +4623,7 @@ export async function createMemory(
   return record;
 }
 
+<<<<<<< HEAD
 async function resolveOwnerAliases(ownerIdOrPhone: string): Promise<Set<string>> {
   const aliases = new Set<string>();
   const raw = (ownerIdOrPhone || "").trim();
@@ -4716,14 +4723,28 @@ const MEMORY_STOP_WORDS = new Set([
 ]);
 
 function extractMemoryTokens(query: string): string[] {
+=======
+export async function searchMemories(ownerId: string, query: string): Promise<MemoryRecord[]> {
+  const stopWords = new Set([
+    "what", "is", "my", "the", "a", "an", "where", "who", "when", "why", "how", "tell", "show", "did", "we", "for",
+    "eka", "mokakda", "monawada", "monada", "kiyanna", "kiyapan", "mata", "mage", "ko", "thiyenne",
+    "මගේ", "මට", "මොකක්ද", "මොනවද", "කියන්න", "කෝ", "තියෙන්නේ",
+  ]);
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
   const rawTerms = query
     .toLowerCase()
     .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ")
     .split(/\s+/)
     .filter(Boolean);
+<<<<<<< HEAD
   const filtered = rawTerms.filter((w) => w.length > 1 && !MEMORY_STOP_WORDS.has(w));
   return filtered.length > 0 ? filtered : rawTerms.filter((w) => w.length > 0);
 }
+=======
+  const filteredTerms = rawTerms.filter((w) => w.length > 1 && !stopWords.has(w));
+  const terms = filteredTerms.length > 0 ? filteredTerms : rawTerms;
+  if (terms.length === 0) return [];
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
 
 function getMemorySearchableText(m: MemoryRecord): string {
   const meta = (m.extracted_metadata || {}) as Record<string, unknown>;
@@ -6012,6 +6033,7 @@ export async function deleteUserTimetable(id: string): Promise<boolean> {
   return false;
 }
 
+<<<<<<< HEAD
 // =============================================================
 // FRIENDS & TEAM CONTACTS (Unified People & Fleet Directory)
 // =============================================================
@@ -6071,6 +6093,8 @@ export async function deleteFriend(id: string): Promise<boolean> {
   return removed;
 }
 
+=======
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
 export function formatTimetableForWhatsApp(timetable: UserTimetableRecord): string {
   const isMom =
     timetable.person_name.toLowerCase().includes("ammi") ||

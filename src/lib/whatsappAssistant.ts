@@ -859,6 +859,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       messageText.includes("දින චර්යාව");
 
     if (!isExplicitlyNoVoice && (msg.isVoiceNote || /\b(?:voice|audio|katha|sound)\b/i.test(text))) {
+<<<<<<< HEAD
       try {
         const audioBuf = await generateSinhalaTTS(messageText, undefined, { isMom: isMomSender });
         if (audioBuf) {
@@ -870,6 +871,18 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       } catch (err: any) {
         console.warn("[Voice Reply Dispatch Error]", err?.message || err);
       }
+=======
+      generateSinhalaTTS(messageText, undefined, { isMom: isMomSender })
+        .then(async (audioBuf) => {
+          if (audioBuf) {
+            await sendEvolutionWhatsAppVoice({
+              to: senderNumber,
+              audioBuffer: audioBuf,
+            });
+          }
+        })
+        .catch((err) => console.warn("[Voice Reply Dispatch Error]", err?.message || err));
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
     }
   };
 

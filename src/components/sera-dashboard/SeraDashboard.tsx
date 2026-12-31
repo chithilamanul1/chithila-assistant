@@ -16,7 +16,11 @@ import MasterSeraBotScreen from './screens/master'
 
 type NavOptions = {
   startNew?: boolean
+<<<<<<< HEAD
   tab?: 'friends' | 'pos' | 'batta' | 'invoices' | 'passes'
+=======
+  tab?: 'pos' | 'batta' | 'invoices' | 'passes'
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
 }
 
 type Props = {
@@ -64,11 +68,17 @@ export function SeraDashboard({ initialRoute = '/panel', onSwitchToClassicPortal
       {currentRoute === '/memory' && (
         <MemoryScreen onNavigate={handleNavigate} startNew={navOptions?.startNew} />
       )}
+<<<<<<< HEAD
       {currentRoute === '/friends' && (
         <TeamScreen onNavigate={handleNavigate} tab="friends" />
       )}
       {currentRoute === '/team' && (
         <TeamScreen onNavigate={handleNavigate} tab={navOptions?.tab || 'friends'} />
+=======
+      {currentRoute === '/friends' && <FriendsScreen onNavigate={handleNavigate} />}
+      {currentRoute === '/team' && (
+        <TeamScreen onNavigate={handleNavigate} tab={navOptions?.tab || 'pos'} />
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
       )}
       {currentRoute === '/passes' && <TeamScreen onNavigate={handleNavigate} tab="passes" />}
       {currentRoute === '/master' && <MasterSeraBotScreen onNavigate={handleNavigate} />}

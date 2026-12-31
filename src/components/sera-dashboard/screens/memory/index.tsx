@@ -40,6 +40,7 @@ export default function MemoryScreen(props: Props) {
       const data = await res.json()
       if (data?.memories && Array.isArray(data.memories)) {
         const mapped: Memory[] = data.memories.map(
+<<<<<<< HEAD
           (m: {
             id: string
             content_text: string
@@ -74,11 +75,30 @@ export default function MemoryScreen(props: Props) {
             const topic =
               String(meta.topic || '').trim() ||
               (/lorry|wp|pass|po\b|hayleys|bandara|diesel/i.test(m.content_text)
+=======
+          (m: { id: string; content_text: string; source_type?: string; summary?: string; created_at?: string }) => {
+            const rawCategory = (m.summary || '').replace(/[\[\]]/g, '').toLowerCase()
+            const src = (m.source_type || '').toLowerCase()
+            const kind: Kind = ['photo', 'link', 'document', 'note'].includes(rawCategory)
+              ? (rawCategory as Kind)
+              : src === 'pdf'
+                ? 'document'
+                : src === 'image'
+                  ? 'photo'
+                  : 'note'
+            return {
+              id: m.id,
+              kind,
+              title: m.content_text,
+              body: m.summary || '',
+              topic: /lorry|wp|pass|po\b|hayleys|bandara|diesel/i.test(m.content_text)
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
                 ? 'Lorry'
                 : /hnb|bank|account|invoice|bill|seranex/i.test(m.content_text)
                   ? 'Work'
                   : /amma|mom|medicine|doctor/i.test(m.content_text)
                     ? 'Health'
+<<<<<<< HEAD
                     : 'Home')
 
             return {
@@ -93,6 +113,11 @@ export default function MemoryScreen(props: Props) {
               file,
               mediaPath: m.media_path || undefined,
               keywords: meta.keywords ? String(meta.keywords) : undefined,
+=======
+                    : 'Home',
+              savedOn: m.created_at ? String(m.created_at).slice(0, 10) : TODAY,
+              favourite: false,
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
             }
           }
         )
@@ -133,12 +158,17 @@ export default function MemoryScreen(props: Props) {
     setFavourites(false)
   }
   const save = async (item: Memory) => {
+<<<<<<< HEAD
     const isNew = !items.some((other) => other.id === item.id) || item.id.startsWith('memory-')
+=======
+    const isNew = !items.some((other) => other.id === item.id)
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
     setItems(isNew ? [item, ...items] : items.map((other) => (other.id === item.id ? item : other)))
     setDialog(null)
     if (isNew) {
       clear()
       setTab('saved')
+<<<<<<< HEAD
     }
     try {
       if (item.rawFile) {
@@ -177,6 +207,21 @@ export default function MemoryScreen(props: Props) {
       if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('sera:refresh'))
     } catch (err) {
       console.warn('Failed to save memory to backend:', err)
+=======
+      try {
+        await fetch('/api/brain', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'CREATE_MEMORY',
+            text: item.title,
+            category: item.kind,
+          }),
+        })
+      } catch (err) {
+        console.warn('Failed to save memory to backend:', err)
+      }
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
     }
   }
   const forget = async (item: Memory) => {
@@ -206,6 +251,7 @@ export default function MemoryScreen(props: Props) {
       <MemoryCard
         item={item}
         onOpen={() => setDialog({ mode: 'view', id: item.id })}
+<<<<<<< HEAD
         onFavourite={async () => {
           const nextFav = !item.favourite
           setItems(items.map((other) => (other.id === item.id ? { ...other, favourite: nextFav } : other)))
@@ -223,6 +269,11 @@ export default function MemoryScreen(props: Props) {
             })
           } catch {}
         }}
+=======
+        onFavourite={() =>
+          setItems(items.map((other) => (other.id === item.id ? { ...other, favourite: !other.favourite } : other)))
+        }
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
       />
     </li>
   )

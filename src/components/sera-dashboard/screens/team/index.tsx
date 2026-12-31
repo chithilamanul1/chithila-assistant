@@ -2,12 +2,16 @@
 
 import React, { useCallback, useEffect, useState } from 'react'
 import {
+<<<<<<< HEAD
   BellIcon,
+=======
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
   CoinsIcon,
   DownloadIcon,
   FileCheck2Icon,
   FileSpreadsheetIcon,
   FileTextIcon,
+<<<<<<< HEAD
   MessageCircleIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -16,6 +20,12 @@ import {
   TruckIcon,
   UserPlusIcon,
   UsersIcon,
+=======
+  PlusIcon,
+  RefreshCwIcon,
+  ShieldCheckIcon,
+  TruckIcon,
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
 } from 'lucide-react'
 
 import {
@@ -25,13 +35,17 @@ import {
   Card,
   Modal,
   PageHeader,
+<<<<<<< HEAD
   SelectField,
+=======
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
   TabPanel,
   Tabs,
   TextField,
   type ScreenProps,
 } from '../../shared/kit'
 
+<<<<<<< HEAD
 type Tab = 'friends' | 'pos' | 'batta' | 'invoices' | 'passes'
 type Props = { tab?: Tab } & ScreenProps
 
@@ -44,6 +58,11 @@ type FriendContact = {
   readonly?: boolean
 }
 
+=======
+type Tab = 'pos' | 'batta' | 'invoices' | 'passes'
+type Props = { tab?: Tab } & ScreenProps
+
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
 type AirForcePass = {
   id: string
   pass_ref?: string
@@ -81,13 +100,17 @@ type BattaRecord = {
 }
 
 const TABS: { value: Tab; label: string }[] = [
+<<<<<<< HEAD
   { value: 'friends', label: 'Friends & Contacts' },
+=======
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
   { value: 'pos', label: 'Hayleys POs' },
   { value: 'batta', label: 'Driver Batta' },
   { value: 'invoices', label: 'Invoices' },
   { value: 'passes', label: 'SLAF Passes' },
 ]
 
+<<<<<<< HEAD
 const GROUP_BADGE: Record<FriendContact['group'], { label: string; tone?: 'green' | 'amber' | 'red' }> = {
   FAMILY: { label: 'Family', tone: 'green' },
   TEAM: { label: 'Team' },
@@ -99,11 +122,16 @@ const GROUP_BADGE: Record<FriendContact['group'], { label: string; tone?: 'green
 export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
   const [tab, setTab] = useState<Tab>(firstTab)
   const [contacts, setContacts] = useState<FriendContact[]>([])
+=======
+export default function Team({ tab: firstTab = 'pos', onNavigate }: Props) {
+  const [tab, setTab] = useState<Tab>(firstTab)
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
   const [passes, setPasses] = useState<AirForcePass[]>([])
   const [pos, setPos] = useState<PORecord[]>([])
   const [battaLogs, setBattaLogs] = useState<BattaRecord[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+<<<<<<< HEAD
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
 
   // Add Contact Modal
@@ -124,6 +152,8 @@ export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
   })
   const [sendingAction, setSendingAction] = useState(false)
+=======
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
 
   // New Pass Modal
   const [isPassModalOpen, setIsPassModalOpen] = useState(false)
@@ -139,16 +169,20 @@ export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
     if (firstTab) setTab(firstTab)
   }, [firstTab])
 
+<<<<<<< HEAD
   useEffect(() => {
     if (!statusMsg) return
     const t = setTimeout(() => setStatusMsg(null), 5000)
     return () => clearTimeout(t)
   }, [statusMsg])
 
+=======
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
   const loadData = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
+<<<<<<< HEAD
       if (tab === 'friends') {
         const res = await fetch('/api/friends')
         if (!res.ok) throw new Error('Failed to load friends & team contacts')
@@ -170,6 +204,9 @@ export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
           }))
         setContacts([...saved, ...driverContacts])
       } else if (tab === 'passes') {
+=======
+      if (tab === 'passes') {
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
         const res = await fetch('/api/passes')
         if (!res.ok) throw new Error('Failed to load SLAF passes')
         const data = await res.json()
@@ -196,6 +233,7 @@ export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
     void loadData()
   }, [loadData])
 
+<<<<<<< HEAD
   const handleAddContact = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!cName.trim() || !cPhone.trim()) return
@@ -286,6 +324,8 @@ export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
     }
   }
 
+=======
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
   const handleCreatePass = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!driverName.trim() || !driverIdCard.trim() || !vehicleNumber.trim()) return
@@ -328,6 +368,7 @@ export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
   return (
     <AppShell route={tab === 'passes' ? '/passes' : '/team'} onNavigate={onNavigate} width="wide">
       <PageHeader
+<<<<<<< HEAD
         title={tab === 'passes' ? 'Air Force Katunayake SLAF Day Passes' : 'Friends, Team & Fleet'}
         subtitle="Manage friends, family, drivers, WhatsApp reminders, Hayleys POs, batta, invoices, and gate passes in one place."
         action={
@@ -340,6 +381,16 @@ export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
                 Add contact
               </Button>
             ) : tab === 'passes' ? (
+=======
+        title={tab === 'passes' ? 'Air Force Katunayake SLAF Day Passes' : 'Team & Logistics Operations'}
+        subtitle="Live fleet records, Hayleys POs, driver batta, invoices, and gate clearances."
+        action={
+          <div className="flex gap-2">
+            <Button variant="secondary" icon={RefreshCwIcon} onClick={() => void loadData()}>
+              Refresh
+            </Button>
+            {tab === 'passes' ? (
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
               <Button icon={PlusIcon} onClick={() => setIsPassModalOpen(true)}>
                 Issue new pass
               </Button>
@@ -352,6 +403,7 @@ export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
         }
       />
 
+<<<<<<< HEAD
       <Tabs label="Friends and Team section" options={TABS} value={tab} onChange={(v) => setTab(v as Tab)} className="mb-6" />
 
       {statusMsg && (
@@ -359,6 +411,9 @@ export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
           {statusMsg}
         </div>
       )}
+=======
+      <Tabs label="Team section" options={TABS} value={tab} onChange={(v) => setTab(v as Tab)} className="mb-6" />
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
 
       {error && (
         <div className="mb-4 rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -367,6 +422,7 @@ export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
       )}
 
       <TabPanel tab={tab}>
+<<<<<<< HEAD
         {tab === 'friends' && (
           <div className="space-y-4">
             <div className="flex items-center justify-between">
@@ -460,6 +516,8 @@ export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
           </div>
         )}
 
+=======
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
         {tab === 'passes' && (
           <div className="space-y-4">
             <div className="flex items-center justify-between">
@@ -680,6 +738,7 @@ export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
         )}
       </TabPanel>
 
+<<<<<<< HEAD
       {/* Add Friend / Team Contact Modal */}
       <Modal
         open={addContactOpen}
@@ -761,6 +820,8 @@ export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
       </Modal>
 
       {/* Issue SLAF Pass Modal */}
+=======
+>>>>>>> 3cc067125785aa4604cc1b35511f21542434e0cf
       <Modal
         open={isPassModalOpen}
         onClose={() => setIsPassModalOpen(false)}
