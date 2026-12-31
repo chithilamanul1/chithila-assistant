@@ -401,6 +401,10 @@ async function synthesizeOpenRouterTTS(
         input: text,
         voice: speechVoice,
         response_format: "mp3",
+        instructions:
+          lang === "si"
+            ? "Speak in a warm, natural, authentic Sri Lankan Sinhala accent, like a friendly young Sri Lankan person talking casually on WhatsApp. Use natural Sinhala rhythm, clear Sri Lankan pronunciation, and smooth conversational pacing."
+            : "Speak in a warm, friendly, natural Sri Lankan English accent, like a helpful young Sri Lankan friend chatting on WhatsApp. Clear, expressive, smooth conversational pacing.",
       }),
       signal: AbortSignal.timeout(22000),
     });
