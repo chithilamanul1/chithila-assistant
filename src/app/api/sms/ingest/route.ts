@@ -52,12 +52,12 @@ export async function POST(req: Request) {
 
       if (parsed.txType === "EXPENSE") {
         await createFamilyExpense({
-          owner_id: ownerId,
+          ownerId,
           member: isDad ? "DAD" : "ME",
           amount: parsed.amount,
           category: `${parsed.bank} Bank`,
           description: parsed.merchant ? `${parsed.bank}: ${parsed.merchant}` : `${parsed.bank} Debit SMS`,
-          expense_date: today,
+          expenseDate: today,
         });
       } else {
         await createMemory({
