@@ -11,6 +11,9 @@ import {
   buildMiddayBite,
   buildMorningSnapshot,
   buildNightWrap,
+  buildTashiMiddayPause,
+  buildTashiMorningNote,
+  buildTashiNightNote,
 } from "@/lib/dailyDigest";
 import { sendEvolutionWhatsApp } from "@/lib/evolution";
 
@@ -104,6 +107,28 @@ export async function GET(request: Request) {
       await sendEvolutionWhatsApp({ to: adminPhone, message: msg }).catch(() => undefined);
       sentBriefings.add(nightKey);
       briefingSent = "night";
+    }
+
+    // 2b. Tashi's Cozy, Zero-Pressure Introvert & Comfort Notes (separate daily schedule)
+    const tashiPhone = (process.env.TASHI_WHATSAPP_NUMBER || "94764320410").replace(/\D/g, "");
+    const tashiMorningKey = `${dateKey}:tashi:morning`;
+    const tashiMiddayKey = `${dateKey}:tashi:midday`;
+    const tashiNightKey = `${dateKey}:tashi:night`;
+
+    if (tashiPhone) {
+      if (colomboHour >= 8 && colomboHour < 10 && !sentBriefings.has(tashiMorningKey)) {
+        const msg = await buildTashiMorningNote(dateKey);
+        await sendEvolutionWhatsApp({ to: tashiPhone, message: msg }).catch(() => undefined);
+        sentBriefings.add(tashiMorningKey);
+      } else if (colomboHour >= 14 && colomboHour < 15 && !sentBriefings.has(tashiMiddayKey)) {
+        const msg = await buildTashiMiddayPause(dateKey);
+        await sendEvolutionWhatsApp({ to: tashiPhone, message: msg }).catch(() => undefined);
+        sentBriefings.add(tashiMiddayKey);
+      } else if (colomboHour >= 21 && colomboHour < 22 && !sentBriefings.has(tashiNightKey)) {
+        const msg = buildTashiNightNote();
+        await sendEvolutionWhatsApp({ to: tashiPhone, message: msg }).catch(() => undefined);
+        sentBriefings.add(tashiNightKey);
+      }
     }
   } catch (err) {
     console.warn("[Proactive Briefing Error]", err);

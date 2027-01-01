@@ -194,3 +194,48 @@ export async function buildNightWrap(params: {
 
   return lines.join("\n");
 }
+
+// =============================================================
+// Cozy, Zero-Pressure Introvert & Comfort Notes (Tashi Mode)
+// =============================================================
+
+const TASHI_COMFORT_NOTES = [
+  "If today feels heavy or uncomfortable, warm water / tea ekak bonna, poddak rest karanna. No need to push yourself today. 🫖🤍",
+  "Gentle reminder: heating pad / warm bottle ekak thiyaganna, water tikak bonna, take it super slow today. 💗",
+  "If you're having cramps or feeling low energy, it's totally okay to curl up and do nothing today. 🫶",
+  "Soft reminder to hydrate, eat something comforting, and give yourself extra kindness today. 🌷",
+];
+
+export async function buildTashiMorningNote(dateKey: string): Promise<string> {
+  const weather = await fetchColomboWeather();
+  const tempLine =
+    weather.tempC !== undefined ? `Ada weather eka *${weather.tempC}°C* wage.` : "";
+  const rainLine = weather.rainWarning
+    ? `\nElie wahinna chance *${weather.rainProb}%* — cozy tea/coffee ekak hadagena chill wenna. 🌧️`
+    : "";
+
+  return (
+    `☕ *Good morning Tashi* 🤍\n\n` +
+    `${tempLine}${rainLine}\n` +
+    `Take your time today, rush karanna ona na.\n` +
+    `Reply karanna oni na — just hoping you have a calm, gentle day. ✨`
+  );
+}
+
+export async function buildTashiMiddayPause(dateKey: string): Promise<string> {
+  const comfort = pickByDate(TASHI_COMFORT_NOTES, dateKey);
+  return (
+    `🎧 *Quiet Midday Pause*\n\n` +
+    `Podi break ekak ganna welaawa. Water tikak bonna, eyes poddak rest karanna. 💧\n\n` +
+    `${comfort}\n\n` +
+    `_No pressure to reply — always here if you feel like talking._`
+  );
+}
+
+export function buildTashiNightNote(): string {
+  return (
+    `🌙 *Good night Tashi*\n\n` +
+    `Ada social battery eka recharge karaganna. You did enough today.\n` +
+    `If you need comfort, grab something warm and rest well. Sweet dreams. 🤍`
+  );
+}
