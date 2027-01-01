@@ -1,7 +1,31 @@
 import { NextResponse } from "next/server";
 import { runReminderWatchdog } from "@/lib/secondBrain";
-import { listAirforcePasses } from "@/lib/db";
+import {
+  listAirforcePasses,
+  listFamilyExpenses,
+  listPORequests,
+  listUserReminders,
+  listUserTasks,
+} from "@/lib/db";
 import { sendEvolutionWhatsApp } from "@/lib/evolution";
+
+// In-memory daily deduplication so proactive updates never spam within the same window
+const sentBriefings = new Set<string>();
+
+function getColomboParts(now: Date) {
+  const dateKey = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Colombo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+  const hourStr = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Colombo",
+    hour: "2-digit",
+    hour12: false,
+  }).format(now);
+  return { dateKey, hour: Number(hourStr) };
+}
 
 export async function GET(request: Request) {
   const expectedSecret = process.env.CRON_SECRET?.trim();
@@ -19,10 +43,81 @@ export async function GET(request: Request) {
     return { processedCount: 0, escalatedCount: 0, error: String(err) };
   });
 
-  // 2. Air Force Pass Cutoff Watchdog (after 18:00 Colombo time, check if tomorrow's passes exist)
-  let passAlertSent = false;
   const now = new Date();
-  // Get Colombo hour (UTC + 5:30)
+  const { dateKey, hour: colomboHour } = getColomboParts(now);
+  const adminPhone = (process.env.ADMIN_WHATSAPP_NUMBER || "94711770186").replace(/\D/g, "");
+  let briefingSent: string | null = null;
+
+  // 2. Proactive Morning / Midday / Night Updates (Asia/Colombo)
+  try {
+    const morningKey = `${dateKey}:morning`;
+    const middayKey = `${dateKey}:midday`;
+    const nightKey = `${dateKey}:night`;
+
+    if (colomboHour >= 7 && colomboHour < 9 && !sentBriefings.has(morningKey)) {
+      const [reminders, tasks, pos] = await Promise.all([
+        listUserReminders("env-admin").catch(() => []),
+        listUserTasks("env-admin").catch(() => []),
+        listPORequests({ includeDeleted: false }).catch(() => []),
+      ]);
+      const todayReminders = reminders.filter(
+        (r) => r.status === "PENDING" && r.remind_at?.slice(0, 10) === dateKey
+      );
+      const openTasks = tasks.filter((t) => t.column_status !== "DONE");
+      const unpaidPOs = pos.filter((p) => p.payment_status === "INVOICED");
+
+      const msg =
+        `☀️ *Suba Udesanak! Sera Morning Briefing (${dateKey})*\n\n` +
+        `⏰ Reminders today: *${todayReminders.length}*\n` +
+        `✅ Open tasks: *${openTasks.length}*\n` +
+        `📄 Unpaid POs: *${unpaidPOs.length}*\n` +
+        (todayReminders.length > 0
+          ? `\nNext up:\n${todayReminders.slice(0, 3).map((r) => `• ${r.title}`).join("\n")}\n`
+          : "") +
+        `\nAda monawada karanna ona? Voice note ekak hari message ekak hari danna.`;
+
+      await sendEvolutionWhatsApp({ to: adminPhone, message: msg }).catch(() => undefined);
+      sentBriefings.add(morningKey);
+      briefingSent = "morning";
+    } else if (colomboHour >= 13 && colomboHour < 14 && !sentBriefings.has(middayKey)) {
+      const reminders = await listUserReminders("env-admin").catch(() => []);
+      const pendingToday = reminders.filter(
+        (r) => r.status === "PENDING" && r.remind_at?.slice(0, 10) === dateKey
+      );
+      const msg =
+        `🌤️ *Sera Midday Check-In*\n\n` +
+        `Ada thawama pending reminders: *${pendingToday.length}*\n` +
+        `Ada lunch / wiyadam monawada? _"lunch 650"_ wage eka line ekakin danna mama track karannam.`;
+
+      await sendEvolutionWhatsApp({ to: adminPhone, message: msg }).catch(() => undefined);
+      sentBriefings.add(middayKey);
+      briefingSent = "midday";
+    } else if (colomboHour >= 21 && colomboHour < 22 && !sentBriefings.has(nightKey)) {
+      const [expenses, tasks] = await Promise.all([
+        listFamilyExpenses({ limit: 50 }).catch(() => []),
+        listUserTasks("env-admin").catch(() => []),
+      ]);
+      const todaySpend = expenses
+        .filter((e) => e.expense_date === dateKey)
+        .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      const openTasks = tasks.filter((t) => t.column_status !== "DONE").length;
+
+      const msg =
+        `🌙 *Sera Night Wrap-Up (${dateKey})*\n\n` +
+        `💸 Today's expenses: *Rs. ${todaySpend.toLocaleString("en-LK")}*\n` +
+        `📝 Open tasks left: *${openTasks}*\n\n` +
+        `Heta ude 7ta mama aye update ekak dennam. Good night!`;
+
+      await sendEvolutionWhatsApp({ to: adminPhone, message: msg }).catch(() => undefined);
+      sentBriefings.add(nightKey);
+      briefingSent = "night";
+    }
+  } catch (err) {
+    console.warn("[Proactive Briefing Error]", err);
+  }
+
+  // 3. Air Force Pass Cutoff Watchdog (after 18:00 Colombo time, check if tomorrow's passes exist)
+  let passAlertSent = false;
   const colomboHours = (now.getUTCHours() + 5.5) % 24;
 
   if (colomboHours >= 18 && colomboHours < 21) {
@@ -34,7 +129,6 @@ export async function GET(request: Request) {
     const tomorrowPasses = passes.filter((p) => p.visit_date === tomorrowStr);
 
     if (tomorrowPasses.length === 0) {
-      // Alert Dad that no Air Force pass has been requested for tomorrow yet
       const dadPhone = "94775220563";
       const reminderMsg =
         `⚠️ *Air Force Pass Cut-Off Alert (6:00 PM)*\n\n` +
@@ -51,6 +145,7 @@ export async function GET(request: Request) {
     ok: true,
     timestamp: new Date().toISOString(),
     reminders: reminderResult,
+    proactiveBriefingSent: briefingSent,
     airforceCutoffAlertSent: passAlertSent,
   });
 }
