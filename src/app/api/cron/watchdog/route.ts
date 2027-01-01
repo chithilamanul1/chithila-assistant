@@ -7,6 +7,11 @@ import {
   listUserReminders,
   listUserTasks,
 } from "@/lib/db";
+import {
+  buildMiddayBite,
+  buildMorningSnapshot,
+  buildNightWrap,
+} from "@/lib/dailyDigest";
 import { sendEvolutionWhatsApp } from "@/lib/evolution";
 
 // In-memory daily deduplication so proactive updates never spam within the same window
@@ -66,47 +71,35 @@ export async function GET(request: Request) {
       const openTasks = tasks.filter((t) => t.column_status !== "DONE");
       const unpaidPOs = pos.filter((p) => p.payment_status === "INVOICED");
 
-      const msg =
-        `☀️ *Suba Udesanak! Sera Morning Briefing (${dateKey})*\n\n` +
-        `⏰ Reminders today: *${todayReminders.length}*\n` +
-        `✅ Open tasks: *${openTasks.length}*\n` +
-        `📄 Unpaid POs: *${unpaidPOs.length}*\n` +
-        (todayReminders.length > 0
-          ? `\nNext up:\n${todayReminders.slice(0, 3).map((r) => `• ${r.title}`).join("\n")}\n`
-          : "") +
-        `\nAda monawada karanna ona? Voice note ekak hari message ekak hari danna.`;
+      const msg = await buildMorningSnapshot({
+        dateKey,
+        todayRemindersCount: todayReminders.length,
+        openTasksCount: openTasks.length,
+        unpaidPOsCount: unpaidPOs.length,
+      });
 
       await sendEvolutionWhatsApp({ to: adminPhone, message: msg }).catch(() => undefined);
       sentBriefings.add(morningKey);
       briefingSent = "morning";
     } else if (colomboHour >= 13 && colomboHour < 14 && !sentBriefings.has(middayKey)) {
-      const reminders = await listUserReminders("env-admin").catch(() => []);
-      const pendingToday = reminders.filter(
-        (r) => r.status === "PENDING" && r.remind_at?.slice(0, 10) === dateKey
-      );
-      const msg =
-        `🌤️ *Sera Midday Check-In*\n\n` +
-        `Ada thawama pending reminders: *${pendingToday.length}*\n` +
-        `Ada lunch / wiyadam monawada? _"lunch 650"_ wage eka line ekakin danna mama track karannam.`;
+      const msg = await buildMiddayBite({ dateKey });
 
       await sendEvolutionWhatsApp({ to: adminPhone, message: msg }).catch(() => undefined);
       sentBriefings.add(middayKey);
       briefingSent = "midday";
     } else if (colomboHour >= 21 && colomboHour < 22 && !sentBriefings.has(nightKey)) {
-      const [expenses, tasks] = await Promise.all([
-        listFamilyExpenses({ limit: 50 }).catch(() => []),
-        listUserTasks("env-admin").catch(() => []),
-      ]);
+      const expenses = await listFamilyExpenses({ limit: 100 }).catch(() => []);
       const todaySpend = expenses
         .filter((e) => e.expense_date === dateKey)
         .reduce((s, e) => s + (Number(e.amount) || 0), 0);
-      const openTasks = tasks.filter((t) => t.column_status !== "DONE").length;
+      const totalAll = expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      const weeklyAvgSpend = Math.round(totalAll / Math.max(1, Math.min(7, expenses.length)));
 
-      const msg =
-        `🌙 *Sera Night Wrap-Up (${dateKey})*\n\n` +
-        `💸 Today's expenses: *Rs. ${todaySpend.toLocaleString("en-LK")}*\n` +
-        `📝 Open tasks left: *${openTasks}*\n\n` +
-        `Heta ude 7ta mama aye update ekak dennam. Good night!`;
+      const msg = await buildNightWrap({
+        dateKey,
+        todaySpend,
+        weeklyAvgSpend,
+      });
 
       await sendEvolutionWhatsApp({ to: adminPhone, message: msg }).catch(() => undefined);
       sentBriefings.add(nightKey);
