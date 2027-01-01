@@ -42,6 +42,12 @@ type FriendContact = {
   group: 'FAMILY' | 'FRIEND' | 'TEAM' | 'DRIVER' | 'CLIENT'
   notes?: string | null
   readonly?: boolean
+  access_status?: 'ACTIVE' | 'PENDING' | 'SUSPENDED'
+  bot_access_enabled?: boolean
+  monthly_quota_used?: number
+  monthly_quota_limit?: number
+  daily_quota_used?: number
+  daily_quota_limit?: number
 }
 
 type AirForcePass = {
@@ -238,6 +244,49 @@ export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
     })
   }
 
+  const handleApproveFriend = async (c: FriendContact) => {
+    const res = await fetch('/api/friends', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'APPROVE_FRIEND', id: c.id }),
+    })
+    if (res.ok) {
+      setStatusMsg(`Approved ${c.name} & sent WhatsApp login link.`)
+      await loadData()
+    }
+  }
+
+  const handleToggleBot = async (c: FriendContact) => {
+    const nextEnabled = c.bot_access_enabled === false
+    const res = await fetch('/api/friends', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'UPDATE_FRIEND',
+        id: c.id,
+        botAccessEnabled: nextEnabled,
+        accessStatus: nextEnabled ? 'ACTIVE' : 'SUSPENDED',
+      }),
+    })
+    if (res.ok) {
+      setStatusMsg(`${c.name}'s bot access turned ${nextEnabled ? 'ON' : 'OFF'}.`)
+      await loadData()
+    }
+  }
+
+  const handleSendMagicLink = async (c: FriendContact) => {
+    const res = await fetch('/api/friends', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'SEND_MAGIC_LINK', id: c.id }),
+    })
+    if (res.ok) {
+      setStatusMsg(`Sent 1-click WhatsApp login link to ${c.name}.`)
+    } else {
+      alert('Failed to send login link')
+    }
+  }
+
   const handleSendContactAction = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!activeContact || !msgBody.trim()) return
@@ -413,6 +462,55 @@ export default function Team({ tab: firstTab = 'friends', onNavigate }: Props) {
                       </div>
 
                       {c.notes && <p className="text-xs text-body">{c.notes}</p>}
+
+                      {!c.readonly && (
+                        <div className="space-y-2 rounded-xl bg-field px-3 py-2 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-muted">
+                              {c.access_status === 'PENDING'
+                                ? '⏳ Pending approval'
+                                : c.bot_access_enabled === false || c.access_status === 'SUSPENDED'
+                                  ? '⏸ Bot OFF'
+                                  : '🟢 Bot ON'}
+                            </span>
+                            <span className="tabular-nums text-muted">
+                              {c.monthly_quota_used ?? 0} / {c.monthly_quota_limit ?? 100} msgs
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-line">
+                            <div
+                              className="h-full rounded-full bg-accent transition-all"
+                              style={{
+                                width: `${Math.min(100, Math.round(((c.monthly_quota_used ?? 0) / Math.max(1, c.monthly_quota_limit ?? 100)) * 100))}%`,
+                              }}
+                            />
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {c.access_status === 'PENDING' ? (
+                              <Button size="sm" onClick={() => void handleApproveFriend(c)}>
+                                Approve
+                              </Button>
+                            ) : (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={() => void handleToggleBot(c)}
+                                >
+                                  {c.bot_access_enabled === false ? 'Turn Bot ON' : 'Turn Bot OFF'}
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="soft"
+                                  onClick={() => void handleSendMagicLink(c)}
+                                >
+                                  Login Link
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )}
 
                       <div className="flex items-center gap-2 border-t border-line pt-3">
                         <Button
