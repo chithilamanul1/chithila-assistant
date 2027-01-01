@@ -532,9 +532,13 @@ export async function generateSinhalaTTS(
   }
 
   // 3. OpenRouter streaming audio (`openai/gpt-audio-mini` -> `openai/gpt-audio`, pcm16 -> WAV)
-  //    for warm, expressive voice notes in English (and Sinhala when enabled).
-  const openRouterAudio = await synthesizeOpenRouterTTS(spokenScript, lang);
-  if (openRouterAudio) return openRouterAudio;
+  //    ONLY for English (`lang === "en"`). For Sinhala (`lang === "si"`), chat-audio models
+  //    hallucinate broken/garbled words instead of reading verbatim, so skip straight to
+  //    exact verbatim Google Translate TTS (tl=si).
+  if (lang === "en") {
+    const openRouterAudio = await synthesizeOpenRouterTTS(spokenScript, "en");
+    if (openRouterAudio) return openRouterAudio;
+  }
 
   // 4. Optional Direct Google Cloud TTS fallback (only if explicitly enabled with a working key)
   if (getGoogleApiKey()) {
