@@ -53,7 +53,7 @@ export async function POST(req: Request) {
       if (parsed.txType === "EXPENSE") {
         await createFamilyExpense({
           owner_id: ownerId,
-          member: isDad ? "DAD" : "CHITHILA",
+          member: isDad ? "DAD" : "ME",
           amount: parsed.amount,
           category: `${parsed.bank} Bank`,
           description: parsed.merchant ? `${parsed.bank}: ${parsed.merchant}` : `${parsed.bank} Debit SMS`,
@@ -74,6 +74,7 @@ export async function POST(req: Request) {
             date: today,
           },
           is_shared: false,
+          is_archived: false,
         });
       }
 
@@ -113,6 +114,7 @@ export async function POST(req: Request) {
         expiryDate: parsed.expiryDate ?? null,
       },
       is_shared: false,
+      is_archived: false,
     });
 
     let reminderCreated = false;
