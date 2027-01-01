@@ -22,9 +22,17 @@ import type {
 
 function getAppOrigin(req: Request): string {
   const envUrl = (process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL || "").trim().replace(/\/$/, "");
-  if (envUrl) return envUrl;
-  const url = new URL(req.url);
-  return `${url.protocol}//${url.host}`;
+  if (envUrl && !envUrl.includes("0.0.0.0") && !envUrl.includes("localhost")) return envUrl;
+  const fwdHost = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+  const fwdProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https";
+  if (fwdHost && !fwdHost.includes("0.0.0.0") && !fwdHost.includes("localhost")) {
+    return `${fwdProto}://${fwdHost}`;
+  }
+  const host = req.headers.get("host")?.trim();
+  if (host && !host.includes("0.0.0.0") && !host.includes("localhost")) {
+    return `https://${host}`;
+  }
+  return "https://assistant.seranex.lk";
 }
 
 export async function GET() {
