@@ -36,7 +36,7 @@ class SmsReceiver : BroadcastReceiver() {
         val prefs = context.getSharedPreferences("sera_sms_logger", Context.MODE_PRIVATE)
         val serverUrl = prefs.getString("server_url", "https://assistant.seranex.lk/api/sms/ingest") ?: return
         val secret = prefs.getString("secret", "") ?: ""
-        val profile = prefs.getString("profile", "CHITHILA") ?: "CHITHILA"
+        val profile = prefs.getString("profile", BuildConfig.DEFAULT_PROFILE) ?: BuildConfig.DEFAULT_PROFILE
 
         Thread {
             try {

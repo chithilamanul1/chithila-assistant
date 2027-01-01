@@ -51,7 +51,7 @@ class MainActivity : Activity() {
         }
         group.addView(chithilaBtn)
         group.addView(dadBtn)
-        if (prefs.getString("profile", "CHITHILA") == "DAD") {
+        if (prefs.getString("profile", BuildConfig.DEFAULT_PROFILE) == "DAD") {
             dadBtn.isChecked = true
         } else {
             chithilaBtn.isChecked = true
