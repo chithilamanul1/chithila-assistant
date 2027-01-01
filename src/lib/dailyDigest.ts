@@ -222,13 +222,38 @@ export async function buildTashiMorningNote(dateKey: string): Promise<string> {
   );
 }
 
+export function isInMonthlyComfortWindow(dateKey: string): boolean {
+  const startStr = (process.env.TASHI_CYCLE_START_DATE || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startStr)) return false;
+
+  const cycleLen = Math.max(20, Math.min(40, Number(process.env.TASHI_CYCLE_LENGTH_DAYS) || 28));
+  const comfortDays = Math.max(1, Math.min(10, Number(process.env.TASHI_COMFORT_DAYS) || 5));
+
+  const startMs = Date.parse(`${startStr}T00:00:00Z`);
+  const todayMs = Date.parse(`${dateKey}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(todayMs) || todayMs < startMs) return false;
+
+  const diffDays = Math.floor((todayMs - startMs) / (1000 * 60 * 60 * 24));
+  const dayInCycle = diffDays % cycleLen;
+  return dayInCycle < comfortDays;
+}
+
 export async function buildTashiMiddayPause(dateKey: string): Promise<string> {
-  const comfort = pickByDate(TASHI_COMFORT_NOTES, dateKey);
+  const inComfortWindow = isInMonthlyComfortWindow(dateKey);
+  if (inComfortWindow) {
+    const comfort = pickByDate(TASHI_COMFORT_NOTES, dateKey);
+    return (
+      `🎧 *Quiet Midday Pause*\n\n` +
+      `Podi break ekak ganna welaawa. Water tikak bonna, eyes poddak rest karanna. 💧\n\n` +
+      `${comfort}\n\n` +
+      `_No pressure to reply — always here if you feel like talking._`
+    );
+  }
+
   return (
     `🎧 *Quiet Midday Pause*\n\n` +
-    `Podi break ekak ganna welaawa. Water tikak bonna, eyes poddak rest karanna. 💧\n\n` +
-    `${comfort}\n\n` +
-    `_No pressure to reply — always here if you feel like talking._`
+    `Podi break ekak ganna welaawa. Water tikak bonna, eyes poddak rest karanna. 💧\n` +
+    `_No pressure to reply — just hoping your afternoon feels calm._`
   );
 }
 
