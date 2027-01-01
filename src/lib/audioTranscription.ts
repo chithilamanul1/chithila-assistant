@@ -50,7 +50,10 @@ export async function transcribeSinhalaAudio(params: TranscribeAudioParams): Pro
     "• Air Force passes (e.g. 'Air force pass ekak hadanna driver Bandara lorry WP PP-8993 NIC 870920326V phone 0776562266 heta')\n" +
     "• Invoices and transport dispatches (e.g. 'Invoice ekak hadanna client MAS Holdings amount 45000 route BIA to Biyagama vehicle WP PP-8993')\n" +
     "• Expenses, reminders, and errands (e.g. 'Kade giya 3500', 'remind me tomorrow morning')\n\n" +
-    "Translate the Sinhala meaning cleanly into English or clear Singlish so the system can extract intent, keeping names, vehicle numbers, phone numbers, NICs, money amounts, all chore details, and time references exact.\n" +
+    "Transcribe the audio VERBATIM in the EXACT language the speaker uses. Do NOT translate Sinhala into English!\n" +
+    "• If the speaker speaks Sinhala, write the exact transcription in Sinhala script (සිංහල) — keep English words, names, vehicle numbers, phone numbers, NICs, money amounts, and times exactly as spoken.\n" +
+    "• If the speaker speaks English, write the exact transcription in English.\n" +
+    "• If the speaker mixes Sinhala and English, preserve both accurately.\n" +
     "Output ONLY the transcribed text. Do not include any greeting, intro, conversational filler, quotation marks, or markdown explanations.";
 
   // 1. Primary Engine: OpenRouter (Gemini 3.5 Flash for transcription, with automatic fallback)
