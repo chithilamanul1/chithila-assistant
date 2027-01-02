@@ -4,10 +4,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class SmsReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -34,12 +38,29 @@ class SmsReceiver : BroadcastReceiver() {
         if (!relevant) return
 
         val prefs = context.getSharedPreferences("sera_sms_logger", Context.MODE_PRIVATE)
-        val serverUrl = prefs.getString("server_url", "https://assistant.seranex.lk/api/sms/ingest") ?: return
-        val secret = prefs.getString("secret", "") ?: ""
         val profile = prefs.getString("profile", BuildConfig.DEFAULT_PROFILE) ?: BuildConfig.DEFAULT_PROFILE
 
+        val payload = JSONObject().apply {
+            put("sender", sender)
+            put("body", body)
+            put("profile", profile)
+        }
+
         Thread {
-            try {
+            if (!postPayload(context, payload)) {
+                enqueueOffline(context, payload)
+            } else {
+                flushOfflineQueue(context)
+            }
+        }.start()
+    }
+
+    companion object {
+        fun postPayload(context: Context, payload: JSONObject): Boolean {
+            val prefs = context.getSharedPreferences("sera_sms_logger", Context.MODE_PRIVATE)
+            val serverUrl = prefs.getString("server_url", "https://assistant.seranex.lk/api/sms/ingest") ?: return false
+            val secret = prefs.getString("secret", "") ?: ""
+            return try {
                 val conn = (URL(serverUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     setRequestProperty("Content-Type", "application/json")
@@ -50,17 +71,64 @@ class SmsReceiver : BroadcastReceiver() {
                     readTimeout = 10000
                     doOutput = true
                 }
-                val payload = JSONObject().apply {
-                    put("sender", sender)
-                    put("body", body)
-                    put("profile", profile)
-                }
                 OutputStreamWriter(conn.outputStream).use { it.write(payload.toString()) }
-                conn.responseCode
+                val code = conn.responseCode
                 conn.disconnect()
+                if (code in 200..299) {
+                    val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                    prefs.edit().putString("last_sent_at", ts).apply()
+                    true
+                } else {
+                    false
+                }
             } catch (_: Exception) {
-                // Keep receiver silent on network drops
+                false
             }
-        }.start()
+        }
+
+        private fun enqueueOffline(context: Context, payload: JSONObject) {
+            val prefs = context.getSharedPreferences("sera_sms_logger", Context.MODE_PRIVATE)
+            val arr = try {
+                JSONArray(prefs.getString("offline_queue", "[]"))
+            } catch (_: Exception) {
+                JSONArray()
+            }
+            if (arr.length() < 50) {
+                arr.put(payload)
+                prefs.edit().putString("offline_queue", arr.toString()).apply()
+            }
+        }
+
+        fun getQueueCount(context: Context): Int {
+            val prefs = context.getSharedPreferences("sera_sms_logger", Context.MODE_PRIVATE)
+            return try {
+                JSONArray(prefs.getString("offline_queue", "[]")).length()
+            } catch (_: Exception) {
+                0
+            }
+        }
+
+        fun flushOfflineQueue(context: Context): Int {
+            val prefs = context.getSharedPreferences("sera_sms_logger", Context.MODE_PRIVATE)
+            val arr = try {
+                JSONArray(prefs.getString("offline_queue", "[]"))
+            } catch (_: Exception) {
+                return 0
+            }
+            if (arr.length() == 0) return 0
+
+            val remaining = JSONArray()
+            var sentCount = 0
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (postPayload(context, item)) {
+                    sentCount++
+                } else {
+                    remaining.put(item)
+                }
+            }
+            prefs.edit().putString("offline_queue", remaining.toString()).apply()
+            return sentCount
+        }
     }
 }

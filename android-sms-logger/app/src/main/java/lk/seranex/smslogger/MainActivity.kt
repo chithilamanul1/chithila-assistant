@@ -12,6 +12,7 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
 
 class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -30,6 +31,12 @@ class MainActivity : Activity() {
         val title = TextView(this).apply {
             text = "Sera SMS Logger"
             textSize = 22f
+        }
+        val statusText = TextView(this).apply {
+            val lastSent = prefs.getString("last_sent_at", "Never") ?: "Never"
+            val queued = SmsReceiver.getQueueCount(this@MainActivity)
+            text = "Last sent: $lastSent\nPending offline queue: $queued"
+            setPadding(0, 12, 0, 24)
         }
         val urlInput = EditText(this).apply {
             hint = "Webhook URL"
@@ -70,11 +77,53 @@ class MainActivity : Activity() {
             }
         }
 
+        val testBtn = Button(this).apply {
+            text = "Send Test SMS"
+            setOnClickListener {
+                val profile = if (dadBtn.isChecked) "DAD" else "CHITHILA"
+                val bank = if (profile == "DAD") "RDB" else "HNB"
+                val payload = JSONObject().apply {
+                    put("sender", bank)
+                    put("body", "$bank: Test debit LKR 100.00 at TEST SHOP. Avail Bal: LKR 10,000.00")
+                    put("profile", profile)
+                }
+                Toast.makeText(this@MainActivity, "Sending test...", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val ok = SmsReceiver.postPayload(this@MainActivity, payload)
+                    val flushed = if (ok) SmsReceiver.flushOfflineQueue(this@MainActivity) else 0
+                    runOnUiThread {
+                        val lastSent = prefs.getString("last_sent_at", "Never") ?: "Never"
+                        val queued = SmsReceiver.getQueueCount(this@MainActivity)
+                        statusText.text = "Last sent: $lastSent\nPending offline queue: $queued"
+                        Toast.makeText(
+                            this@MainActivity,
+                            if (ok) "Test sent! (Flushed $flushed queued)" else "Failed — check URL/internet",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }.start()
+            }
+        }
+
         layout.addView(title)
+        layout.addView(statusText)
         layout.addView(urlInput)
         layout.addView(secretInput)
         layout.addView(group)
         layout.addView(saveBtn)
+        layout.addView(testBtn)
         setContentView(layout)
+
+        // Auto-flush offline queue on app open
+        Thread {
+            val flushed = SmsReceiver.flushOfflineQueue(this@MainActivity)
+            if (flushed > 0) {
+                runOnUiThread {
+                    val lastSent = prefs.getString("last_sent_at", "Never") ?: "Never"
+                    val queued = SmsReceiver.getQueueCount(this@MainActivity)
+                    statusText.text = "Last sent: $lastSent\nPending offline queue: $queued"
+                }
+            }
+        }.start()
     }
 }

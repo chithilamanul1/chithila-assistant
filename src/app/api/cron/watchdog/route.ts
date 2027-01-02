@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { runReminderWatchdog } from "@/lib/secondBrain";
 import {
   listAirforcePasses,
+  listAllMemories,
   listFamilyExpenses,
   listPORequests,
   listUserReminders,
@@ -104,6 +105,40 @@ export async function GET(request: Request) {
       await sendEvolutionWhatsApp({ to: adminPhone, message: msg }).catch(() => undefined);
       sentBriefings.add(nightKey);
       briefingSent = "night";
+    }
+
+    // 2b. Sunday Night Weekly Cashflow Report (20:00 - 22:00 Asia/Colombo)
+    const isSunday = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Colombo",
+      weekday: "short",
+    }).format(now) === "Sun";
+    const weeklyKey = `${dateKey}:weekly-cashflow`;
+    if (isSunday && colomboHour >= 20 && colomboHour < 22 && !sentBriefings.has(weeklyKey)) {
+      const weekAgoIso = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const [expenses, memories] = await Promise.all([
+        listFamilyExpenses({ limit: 500 }).catch(() => []),
+        listAllMemories().catch(() => []),
+      ]);
+      const weekExpenses = expenses.filter((e) => e.expense_date >= weekAgoIso);
+      const totalExpense = weekExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      const weekIncomes = memories.filter((m) => {
+        const meta = (m.extracted_metadata || {}) as Record<string, unknown>;
+        return meta.kind === "BANK_INCOME" && String(meta.date || "") >= weekAgoIso;
+      });
+      const totalIncome = weekIncomes.reduce(
+        (s, m) => s + (Number((m.extracted_metadata as Record<string, unknown>)?.amount) || 0),
+        0
+      );
+      const net = totalIncome - totalExpense;
+      const reportMsg =
+        `📊 *Weekly Cashflow Report (${weekAgoIso} → ${dateKey})*\n\n` +
+        `📥 *Total Income:* Rs. ${totalIncome.toLocaleString("en-LK")}\n` +
+        `📤 *Total Expenses:* Rs. ${totalExpense.toLocaleString("en-LK")}\n` +
+        `💰 *Net:* ${net >= 0 ? "+" : ""}Rs. ${net.toLocaleString("en-LK")}\n\n` +
+        `_${weekIncomes.length} income SMS & ${weekExpenses.length} expense entries logged._`;
+      await sendEvolutionWhatsApp({ to: adminPhone, message: reportMsg }).catch(() => undefined);
+      sentBriefings.add(weeklyKey);
+      briefingSent = "weekly-cashflow";
     }
   } catch (err) {
     console.warn("[Proactive Briefing Error]", err);

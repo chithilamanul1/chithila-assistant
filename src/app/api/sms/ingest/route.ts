@@ -3,9 +3,13 @@ import {
   createFamilyExpense,
   createMemory,
   createReminder,
+  listPORequests,
 } from "@/lib/db";
 import { sendEvolutionWhatsApp } from "@/lib/evolution";
 import { parseIncomingSms } from "@/lib/smsParser";
+
+const LOW_BALANCE_THRESHOLD = Number(process.env.LOW_BALANCE_THRESHOLD || 5000);
+const HIGH_DEBIT_THRESHOLD = Number(process.env.HIGH_DEBIT_THRESHOLD || 25000);
 
 export async function POST(req: Request) {
   const expectedSecret = (process.env.SMS_INGEST_SECRET || "").trim();
@@ -80,12 +84,52 @@ export async function POST(req: Request) {
 
       const icon = parsed.txType === "INCOME" ? "📥" : "📤";
       const label = parsed.txType === "INCOME" ? "Income Recorded" : "Expense Recorded";
+
+      const extraAlerts: string[] = [];
+
+      // Low balance warning
+      if (parsed.balance !== undefined && parsed.balance < LOW_BALANCE_THRESHOLD) {
+        extraAlerts.push(
+          `⚠️ *Low Balance Alert:* ${parsed.bank} balance is below Rs. ${LOW_BALANCE_THRESHOLD.toLocaleString("en-LK")}!`
+        );
+      }
+
+      // High single debit warning
+      if (parsed.txType === "EXPENSE" && parsed.amount >= HIGH_DEBIT_THRESHOLD) {
+        extraAlerts.push(
+          `🚨 *High Spend Alert:* Debit of ${amtFmt} recorded.`
+        );
+      }
+
+      // Auto-match INCOME SMS against unpaid/invoiced Chithila Transport POs
+      let matchedPoNumber: string | null = null;
+      if (parsed.txType === "INCOME") {
+        try {
+          const pos = await listPORequests({ includeDeleted: false });
+          const match = pos.find(
+            (p) =>
+              p.payment_status === "INVOICED" &&
+              Number(p.invoice_amount) > 0 &&
+              Math.abs(Number(p.invoice_amount) - parsed.amount) <= 10
+          );
+          if (match) {
+            matchedPoNumber = match.po_number;
+            extraAlerts.push(
+              `🔗 *Possible PO Payment Match:* PO *#${match.po_number}* (Rs. ${Number(match.invoice_amount).toLocaleString("en-LK")}). Reply or mark as PAID in dashboard.`
+            );
+          }
+        } catch {
+          // non-blocking
+        }
+      }
+
       const waMsg =
         `${icon} *${parsed.bank} ${label} (${ownerName})*\n\n` +
         `💵 *Amount:* ${amtFmt}` +
         (parsed.merchant ? `\n🏷️ *Details:* ${parsed.merchant}` : "") +
         balLine +
-        `\n📅 *Date:* ${today}`;
+        `\n📅 *Date:* ${today}` +
+        (extraAlerts.length > 0 ? `\n\n${extraAlerts.join("\n")}` : "");
 
       if (targetPhone) {
         await sendEvolutionWhatsApp({ to: targetPhone, message: waMsg }).catch(() => undefined);
@@ -98,6 +142,8 @@ export async function POST(req: Request) {
         txType: parsed.txType,
         amount: parsed.amount,
         balance: parsed.balance ?? null,
+        matchedPoNumber,
+        alertsCount: extraAlerts.length,
       });
     }
 
